@@ -253,12 +253,32 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
       await sleep(2_000);
     }
   };
+  /** The remote model catalog OpenClaw 2026.11 reads (`models.catalogRefresh.url`, else its default). */
+  const catalogUrl = (): string => {
+    const configured = openclaw(["config", "get", "models.catalogRefresh.url", "--json"]);
+    const value = configured.status === 0 ? configured.stdout.trim() : "";
+    return value.startsWith('"') ? (JSON.parse(value) as string) : "https://catalog.openclaw.ai/models/v3/catalog.json";
+  };
+  /** Why the catalog could not be fetched from here, or `undefined` when it answered. */
+  const catalogUnreachable = async (url: string): Promise<string | undefined> => {
+    const started = Date.now();
+    try {
+      const response = await fetch(url, { method: "GET", signal: AbortSignal.timeout(20_000) });
+      await response.body?.cancel();
+      return response.ok ? undefined : `HTTP ${response.status}`;
+    } catch (error) {
+      // A refusing proxy fails within a second ("Request was cancelled."); a timeout shows as the 20 s it took.
+      const cause = (error as { cause?: { message?: string } }).cause?.message;
+      return `${(error as Error).message}${cause ? ` (${cause})` : ""} after ${Date.now() - started} ms`;
+    }
+  };
   /**
-   * Why a listing check cannot run here, or `undefined` when it can. OpenClaw 2026.11 and later take their model
-   * catalog from catalog.openclaw.ai; where that catalog is unreachable (no network to it) the Gateway runs no provider
-   * catalog, lists no cursor-cli model, and starts no model listing at all (checked on 2026.11.11: no `acp` run in a
-   * minute of refresh calls, also with `models.catalogRefresh.enabled: false`). 2026.10.x runs the plugin's catalog and
-   * never skips.
+   * Why a listing check cannot run here, or `undefined` when it must. OpenClaw 2026.11 and later take their model
+   * catalog from catalog.openclaw.ai; where that catalog is unreachable the Gateway runs no provider catalog, lists no
+   * cursor-cli model, and starts no model listing at all (checked on 2026.11.11: no `acp` run in a minute of refresh
+   * calls, also with `models.catalogRefresh.enabled: false`; the Gateway logs `remote model catalog refresh failed`). The
+   * check skips only for that cause, verified here by fetching the catalog itself: a Gateway that lists no cursor-cli
+   * model while the catalog answers is a failure. 2026.10.x runs the plugin's catalog and never skips.
    */
   const listingSkip = async (gateway: TestGateway): Promise<string | undefined> => {
     if (!openclawAtLeast2026_11()) return undefined;
@@ -266,8 +286,12 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
       const rows = cursorCatalog(gateway.port);
       return !("error" in rows) && rows.cursor.length > 0;
     }, 90_000, 3_000);
+    if (listed) return undefined;
+    const url = catalogUrl();
+    const unreachable = await catalogUnreachable(url);
     const [year, month] = openclawVersion();
-    return listed ? undefined : `OpenClaw ${year}.${month} lists no cursor-cli model here (its catalog comes from catalog.openclaw.ai), so it starts no model listing`;
+    expect(unreachable, `OpenClaw ${year}.${month} listed no cursor-cli model in 90 s although its catalog ${url} answers`).toBeDefined();
+    return `OpenClaw ${year}.${month} lists no cursor-cli model here: its catalog ${url} is unreachable (${unreachable}), so it starts no model listing`;
   };
 
   it("locks the model listing's process in the main agent's home while it runs, and leaves no process or lock (real Cursor)", async (ctx) => {

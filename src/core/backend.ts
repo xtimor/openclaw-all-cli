@@ -53,6 +53,10 @@ export function buildCliBackend(adapter: CliAdapter, options: BuildBackendOption
   const pool = options.pool ?? new ProcessPool(capsOf(options.settings));
   return {
     id: backendIdFor(adapter),
+    // The canonical model provider of the backend's models: its own (they are listed as `<id>/<model>`; a CLI
+    // like this one runs models of many vendors, so no API provider fits). OpenClaw 2026.11 warns about a backend
+    // without one and skips its provider-to-runtime binding.
+    modelProvider: backendIdFor(adapter),
     // P19: the host's live-test defaults, read only by its own tests, never at runtime.
     ...(flags.liveTest
       ? {

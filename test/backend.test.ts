@@ -22,6 +22,11 @@ const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 describe("cursor-cli backend", () => {
   const backend = buildCliBackend(cursorAdapter, { settings: {} });
 
+  it("names its own provider as the canonical model provider, the one its models are listed under (bug 37)", () => {
+    // OpenClaw 2026.11 warns about a CLI backend without one and skips its provider-to-runtime binding.
+    expect(backend.modelProvider).toBe(backend.id);
+  });
+
   it("registers as cursor-cli with the flags the manifest implies", () => {
     expect(backend.id).toBe("cursor-cli");
     expect(backend.config).toMatchObject({
@@ -516,6 +521,8 @@ describe("backend fields by parity row (AD-10)", () => {
 
   const STRUCTURAL = [
     "id",
+    // Bug 37: the canonical model provider of the backend's models, its own id; not a row's.
+    "modelProvider",
     "nativeToolMode",
     "parseJsonlEvent",
     "prepareExecution",

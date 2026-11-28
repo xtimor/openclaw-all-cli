@@ -73,4 +73,25 @@ describeRegression("Gateway scenarios: the cursor-cli backend registration", () 
     },
     REGRESSION_TIMEOUT_MS,
   );
+
+  // Backlog bug 37 (no GitHub issue yet): OpenClaw 2026.11 warns `cli backend "cursor-cli" is missing modelProvider;
+  // provider-to-runtime binding will be skipped` when it loads a CLI backend that names no canonical model provider.
+  // The backend now names its own provider, the one its models are listed under (`cursor-cli/<model>`). 2026.10.x
+  // never warns, so the scenario is green before and after there.
+  it(
+    "bug 37: the cursor-cli backend names its model provider, and the Gateway logs no missing-modelProvider warning",
+    async () => {
+      // A turn first, so the log read below is one in which the Gateway loaded and ran the backend.
+      const id = randomUUID().slice(0, 8);
+      const turn = await gatewayAgentTurn(gateway!.port, `regression-model-provider-${id}`, `say:provider${id}`);
+      const turnOutput = `exit ${turn.status}\n--- stdout\n${turn.stdout}\n--- stderr\n${turn.stderr}`;
+      expect(turn.status, turnOutput).toBe(0);
+      expect(replyLines(turn.stdout), turnOutput).toEqual([`provider${id}`]);
+      const inspected = openclaw(["plugins", "inspect", "openclaw-all-cli", "--runtime", "--json"], { timeoutMs: 120_000 });
+      const log = `${gatewayLog(gateway!)}\n--- plugins inspect\n${inspected.stdout}\n${inspected.stderr}`;
+      const warnings = log.split("\n").filter((line) => /missing modelProvider/.test(line));
+      expect(warnings, warnings.join("\n")).toEqual([]);
+    },
+    REGRESSION_TIMEOUT_MS,
+  );
 });
