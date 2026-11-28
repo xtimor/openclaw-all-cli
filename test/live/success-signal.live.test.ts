@@ -11,6 +11,7 @@ import {
   ISOLATED_STATE_DIR,
   LIVE_TIMEOUT_MS,
   describeLive,
+  hostRunScratch,
   openclaw,
   openclawAsync,
   startGateway,
@@ -62,9 +63,14 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
 
   const secret = (prefix: string, bytes = 5) => `${prefix}-${randomBytes(bytes).toString("hex").toUpperCase()}`;
 
-  /** Relative path, type, size, and sha256 of everything under a workspace, sorted. */
+  /**
+   * Relative path, type, size, and sha256 of everything under a workspace, sorted. OpenClaw 2026.11+ makes its own empty
+   * run scratch `.openclaw/tmp` there (`hostRunScratch`): that folder is the host's and is left out; anything in it is not.
+   */
   function snapshot(dir: string): string[] {
+    const host = new Set(hostRunScratch(dir));
     return readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => !host.has(relative(dir, join(entry.parentPath, entry.name))))
       .map((entry) => {
         const path = join(entry.parentPath, entry.name);
         const stat = lstatOrUndefined(path);
@@ -190,6 +196,7 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
    * retries), `undefined` on success. A workspace change, a shared home, or a broken `cli-config.json`
    * fails the test at once.
    */
+  let attempts = 0;
   async function attempt(n: number): Promise<string | undefined> {
     const session = `live-signal-${stamp}-${n}-a`;
     const sessionB = `live-signal-${stamp}-${n}-b`;
@@ -308,7 +315,8 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
     async () => {
       const misses: string[] = [];
       for (let n = 0; n < TRIES; n += 1) {
-        const miss = await attempt(n);
+        // A Vitest retry runs this again in the same file: each attempt gets sessions of its own.
+        const miss = await attempt(attempts++);
         if (miss === undefined) return;
         misses.push(miss);
       }

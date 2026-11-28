@@ -51,6 +51,8 @@
 //                               `{event:"worker", pid}` in FAKE_CURSOR_LOG. It exits by itself after FAKE_CURSOR_WORKER_LIFETIME_MS (default 120000).
 //   FAKE_CURSOR_WORKER_IGNORE_TERM=1  the worker ignores SIGTERM (only SIGKILL stops it)
 //   FAKE_CURSOR_LOAD_RENAMES=1  `session/load` answers with `sessionId: "<id>-moved"`, the way an agent that moved the chat would
+//   FAKE_CURSOR_TMP_LOGS=1      like cursor-agent 2026.11.11: every run writes its log to `<temp dir>/cursor-agent-logs-<uid>/session-<pid>.log`
+//                               (the temp dir from TMPDIR, as Node's os.tmpdir() reads it) and logs `{event:"tmp-log", dir}`
 //
 // Prompt text steers a turn: "[[ask-permission]]" requests a shell permission, "[[ask-json]]<json>"
 // requests the permission the JSON describes ({toolCall, announce?, options?}; `announce` is sent first
@@ -78,6 +80,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -99,6 +102,13 @@ const cachedKeyHash = () => {
 if (process.env.FAKE_CURSOR_KEY_CACHE === "1" && process.env.CURSOR_API_KEY?.trim() && args[0] !== "status") {
   mkdirSync(join(keyCacheFile, ".."), { recursive: true });
   writeFileSync(keyCacheFile, JSON.stringify({ keyHash: hashOf(process.env.CURSOR_API_KEY.trim()) }), { mode: 0o600 });
+}
+
+if (process.env.FAKE_CURSOR_TMP_LOGS === "1") {
+  const dir = join(tmpdir(), `cursor-agent-logs-${process.getuid?.() ?? 0}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `session-${process.pid}.log`), `${args.join(" ")}\n`);
+  log({ event: "tmp-log", dir });
 }
 
 if (args[0] === "--version") {

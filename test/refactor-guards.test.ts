@@ -52,6 +52,7 @@ function depsOf(home: never, session: ReturnType<typeof sessionStub> | undefined
   const deps = {
     adapter: { open, manifest: { rows: {} }, displayName: "Acme" },
     home,
+    processEnv: (ctx: { env: Record<string, string> }) => ({ ...ctx.env }),
     warn: () => {},
     approvals: true,
     continuity: false,

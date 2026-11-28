@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { attachSession, type AttachDeps } from "./attach-session.ts";
+import { cliProcessEnv } from "./env.ts";
 import type { AgentHome } from "./home.ts";
 import { toRecord, type CoreRecord, type TurnSummary } from "./events.ts";
 import { IMAGE_FRESHNESS_MS, takeHostImages } from "./images.ts";
@@ -96,6 +97,8 @@ export type ExecuteOptions = {
   images?: boolean;
   /** The allowed `openclaw-cli-images` directories for P13. Default: the host's cache under the temp dir. Tests inject one. */
   imageRoots?: readonly string[];
+  /** The Gateway's own environment, whose temp dir a CLI process gets when the host's lies in the workspace (AD-7). Default: `process.env`. Tests inject one. */
+  gatewayEnv?: Readonly<Record<string, string | undefined>>;
 };
 
 /**
@@ -155,7 +158,9 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
   const { authProfileId, thinkingLevel } = options;
   const pool = options.pool ?? new ProcessPool({ maxTurns: Infinity, maxProcesses: Infinity });
 
-  const attachDeps: AttachDeps = { adapter, home, warn, approvals, continuity, required, abortGraceMs, ...(thinkingLevel ? { thinkingLevel } : {}) };
+  // Every process the core starts for a turn gets the same env (AD-6, AD-7).
+  const processEnv = (ctx: ExecuteContext) => cliProcessEnv(ctx, home.env, options.gatewayEnv);
+  const attachDeps: AttachDeps = { adapter, home, warn, approvals, continuity, required, abortGraceMs, processEnv, ...(thinkingLevel ? { thinkingLevel } : {}) };
   const liveEntryDeps: LiveEntryDeps = { pool, callDeadlineMs };
 
   function reusable(ctx: ExecuteContext, live: LiveSessionCapability | undefined, hostShell: boolean): OpenEntry | undefined {
@@ -201,7 +206,7 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     // The run is shared by simultaneous turns, so it takes no caller's signal (the adapter times it
     // out itself); each caller stops waiting on its own abort.
     const shared = pool.checkVersionOnce(ctx.command, () =>
-      adapter.checkVersion({ command: ctx.command, env: { ...ctx.env, ...home.env } }),
+      adapter.checkVersion({ command: ctx.command, env: processEnv(ctx) }),
     );
     const signal = ctx.abortSignal;
     let onAbort: (() => void) | undefined;
@@ -495,7 +500,7 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
             sessionId: active.session.sessionId,
             startedAt,
             endedAt: Date.now(),
-            env: { ...ctx.env, ...home.env },
+            env: processEnv(ctx),
             ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
           },
           warn,

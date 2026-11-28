@@ -332,6 +332,29 @@ describe("createExecute", () => {
     expect(opens[0]?.env).toEqual({ PATH: "/bin", ACME_HOME: HOME.env.ACME_HOME });
   });
 
+  it("gives the CLI, its version check, and the usage reader the Gateway's temp dir where the host's points into the workspace (AD-7)", async () => {
+    // OpenClaw 2026.11 points a run's temp variables at `<cwd>/.openclaw/tmp`, and cursor-agent writes its logs there.
+    const noUsage: Script = async function* () {
+      yield { kind: "result", text: "ok", stopReason: "end_turn" };
+    };
+    const { adapter, opens, versionChecks } = makeAdapter(noUsage);
+    const usageEnvs: Array<Record<string, string | undefined>> = [];
+    adapter.readUsage = async (query) => {
+      usageEnvs.push(query.env);
+      return {};
+    };
+    const env = { PATH: "/bin", TMPDIR: "/work/.openclaw/tmp", TMP: "/work/.openclaw/tmp", TEMP: "/var/tmp" };
+    await run(createExecute(adapter, { home: HOME, gatewayEnv: { TMPDIR: "/gateway-tmp" } }), makeCtx({ env }));
+    expect(usageEnvs).toHaveLength(1);
+    for (const cliEnv of [opens[0]!.env, versionChecks[0]!.env, usageEnvs[0]!]) {
+      // The Gateway's own value; a variable the Gateway does not set is dropped (the CLI's default applies); one outside the workspace stays.
+      expect(cliEnv.TMPDIR).toBe("/gateway-tmp");
+      expect("TMP" in cliEnv).toBe(false);
+      expect(cliEnv.TEMP).toBe("/var/tmp");
+      expect(cliEnv.ACME_HOME).toBe(HOME.env.ACME_HOME);
+    }
+  });
+
   it("resumes the native session after a restart", async () => {
     const { adapter, opens } = makeAdapter();
     await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "native-7" }));

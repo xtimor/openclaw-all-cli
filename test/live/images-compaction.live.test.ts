@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { FAKE_CURSOR_AGENT, MOCK_API_SCRIPT } from "../fixtures/paths.ts";
-import { ISOLATED_CONFIG_PATH, ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, openclaw, startGateway, type TestGateway } from "./harness.ts";
+import { ISOLATED_CONFIG_PATH, ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, hostRunScratch, openclaw, startGateway, type TestGateway } from "./harness.ts";
 import { randomWord, wordPng } from "./png-word.ts";
 
 const PORT = 18_941;
@@ -147,7 +147,9 @@ describeLive("images and compaction (P13, P14)", () => {
   }, LIVE_TIMEOUT_MS * TRIES);
 
   it("leaves only the files the test wrote in the workspace (c)", () => {
-    expect(readdirSync(workspace).sort()).toEqual([...new Set(written)].sort());
+    // OpenClaw 2026.11+ makes its own empty run scratch `.openclaw/tmp` there (hostRunScratch); nothing else may appear.
+    const host = new Set(hostRunScratch(workspace));
+    expect(readdirSync(workspace).filter((name) => !host.has(name)).sort()).toEqual([...new Set(written)].sort());
     expect(existsSync(join(workspace, ".openclaw-cli-images"))).toBe(false);
     expect(existsSync(join(workspace, ".cursor"))).toBe(false);
   });

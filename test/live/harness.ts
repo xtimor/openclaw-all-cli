@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
@@ -170,6 +170,32 @@ export function openclawVersion(): [number, number, number] {
     isolatedVersion = match ? [Number(match[1]), Number(match[2]), Number(match[3])] : [0, 0, 0];
   }
   return isolatedVersion;
+}
+
+/** Whether the isolated OpenClaw is 2026.11 or later. */
+export function openclawAtLeast2026_11(): boolean {
+  const [year, month] = openclawVersion();
+  return year > 2026 || (year === 2026 && month >= 11);
+}
+
+/**
+ * The entries OpenClaw itself may add to an agent's workspace, relative to it: on 2026.11 and later every CLI run (and
+ * every `exec`) makes the run scratch `<workspace>/.openclaw/tmp` (`prepareAgentExecScratch`) and points the run's
+ * TMPDIR there. That folder is the host's, not the plugin's (AD-7); the plugin keeps every CLI file out of it (backlog
+ * bug 34). Only an exact, empty scratch counts: `.openclaw` holding nothing but an empty `tmp` folder. Anything else
+ * (an older OpenClaw, a file in the scratch) gives none, so a workspace check still sees it.
+ */
+export function hostRunScratch(workspace: string): string[] {
+  if (!openclawAtLeast2026_11()) return [];
+  const dir = join(workspace, ".openclaw");
+  try {
+    if (!lstatSync(dir).isDirectory() || readdirSync(dir).join("/") !== "tmp") return [];
+    const scratch = join(dir, "tmp");
+    if (!lstatSync(scratch).isDirectory() || readdirSync(scratch).length > 0) return [];
+    return [".openclaw", join(".openclaw", "tmp")];
+  } catch {
+    return [];
+  }
 }
 
 /**

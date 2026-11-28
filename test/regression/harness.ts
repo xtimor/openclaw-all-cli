@@ -321,13 +321,22 @@ export function cursorCatalog(port: number): { cursor: string[]; all: number } |
  */
 export async function startRegressionGateway(
   port: number,
-  options: { timeoutMs?: number; emptyMs?: number; logFile?: string; waitForCatalog?: boolean; onStarted?: (stop: () => Promise<void>) => void } = {},
+  options: {
+    timeoutMs?: number;
+    emptyMs?: number;
+    logFile?: string;
+    waitForCatalog?: boolean;
+    onStarted?: (stop: () => Promise<void>) => void;
+    /** Extra variables for the Gateway's own environment (such as its TMPDIR). */
+    env?: Record<string, string>;
+  } = {},
 ): Promise<RegressionGateway> {
   const { timeoutMs = 90_000, emptyMs = 30_000, logFile } = options;
   // No secret reaches the tier: the fake CLI needs no key, and a real one must not leak into a fresh state.
   const gateway = await startGateway(port, {
     timeoutMs,
     omitEnv: ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"],
+    ...(options.env ? { env: options.env } : {}),
     ...(logFile === undefined ? {} : { logFile }),
   });
   let stopped: Promise<void> | undefined;
