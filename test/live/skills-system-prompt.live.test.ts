@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
-import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, freshDir, openclaw } from "./harness.ts";
+import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, freshDir, openclaw, openclawAtLeast2026_11 } from "./harness.ts";
 
 // AD-15 with parity rows P11 (skills) and P12 (system prompt). Real Cursor sees OpenClaw's system
 // prompt: a reply rule that lives only in the workspace's SOUL.md (OpenClaw injects it, Cursor does not
@@ -117,11 +117,14 @@ describeLive("skills and system prompt (P11, P12)", () => {
     expect(readdirSync(workspace).filter((name) => name.startsWith(".cursor"))).toEqual([]);
   });
 
-  it("sends the block once for an unchanged prompt, keeps the chat when the tool list changes, and sends the new block (e)", () => {
+  let driftRuns = 0;
+  it("sends the block once for an unchanged prompt, and sends the new block when the tool list changes (e)", () => {
     const log = join(root, "drift.jsonl");
     const store = join(root, "drift-store");
     freshDir(store);
     rmSync(log, { force: true });
+    // A Vitest retry runs this again in the same state: the tool list starts unchanged, and the chat is new.
+    openclaw(["config", "unset", "tools.deny"]);
     const shim = join(root, "fake-cursor.sh");
     writeFileSync(
       shim,
@@ -129,7 +132,7 @@ describeLive("skills and system prompt (P11, P12)", () => {
     );
     chmodSync(shim, 0o755);
     expect(openclaw(["config", "set", CONFIG_COMMAND, shim]).status).toBe(0);
-    const session = `live-sysprompt-drift-${stamp}`;
+    const session = `live-sysprompt-drift-${stamp}-${driftRuns++}`;
     type Entry = { method: string; params?: { sessionId?: string; prompt?: Array<{ text: string }> } };
     const entries = (): Entry[] =>
       existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Entry) : [];
@@ -153,13 +156,24 @@ describeLive("skills and system prompt (P11, P12)", () => {
     expect(third.status, third.raw).toBe(0);
     const later = entries().slice(before);
     const methods = later.map((item) => item.method);
-    // The chat is resumed, not replaced: a load of the first turn's chat, and no new one.
     const chats = readdirSync(store).map((name) => name.replace(/\.json$/, ""));
-    expect(chats).toHaveLength(1);
-    expect(methods).toContain("session/load");
-    expect(methods).not.toContain("session/new");
-    expect(later.find((item) => item.method === "session/load")!.params!.sessionId).toBe(chats[0]);
-    // The changed prompt reaches the resumed chat as a block that replaces the earlier one, and the
+    const evidence = `methods after the change: ${JSON.stringify(methods)}; chats: ${JSON.stringify(chats)}\n--- third run ---\n${third.raw}`;
+    if (openclawAtLeast2026_11()) {
+      // OpenClaw 2026.11 ends the CLI session itself when the prompt's tool list changes (`resolveCliSessionReuse`:
+      // `prompt-tools` invalidates; 2026.10 reused the session with drift). The host owns the session binding (AD-5),
+      // so the plugin opens the new chat it asks for: a new chat, no load, and the new block in full.
+      expect(third.raw, evidence).toMatch(/cli session reset: provider=cursor-cli reason=prompt-tools/);
+      expect(chats, evidence).toHaveLength(2);
+      expect(methods, evidence).toContain("session/new");
+      expect(methods, evidence).not.toContain("session/load");
+    } else {
+      // The chat is resumed, not replaced: a load of the first turn's chat, and no new one.
+      expect(chats, evidence).toHaveLength(1);
+      expect(methods, evidence).toContain("session/load");
+      expect(methods, evidence).not.toContain("session/new");
+      expect(later.find((item) => item.method === "session/load")!.params!.sessionId).toBe(chats[0]);
+    }
+    // The changed prompt reaches the chat as a block that replaces the earlier one, and the
     // difference is the denied tool: block one lists it, block two does not.
     const resent = promptsOf(later);
     expect(resent).toHaveLength(1);

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { homeDirFor } from "../../src/core/home.ts";
 import { createExecute } from "../../src/core/execute.ts";
 import type { CliAdapter, CliSession, NormalizedEvent, OpenParams } from "../../src/core/ports.ts";
 import type { ExecuteContext } from "../../src/core/sdk-types.ts";
-import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, liveHostEnv, makeLiveSession, openclaw, replyLines, waitFor } from "./harness.ts";
+import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, liveHostEnv, makeLiveSession, openclaw, openclawAtLeast2026_11, replyLines, waitFor } from "./harness.ts";
 
 // Parity rows P4 (warm process), P5 (resume), and P18 (side questions). Real cursor-agent through
 // `createExecute`, the way the host drives it: one execute per run, a live-session handle per
@@ -240,19 +240,34 @@ describeLive("session resume, live-process reuse, and side questions (P4, P5, P1
         });
       const sessions = join(ISOLATED_STATE_DIR, "agents", "main", "agent", "openclaw-all-cli", "cursor-cli", "acp-sessions");
       const before = new Set(existsSync(sessions) ? readdirSync(sessions) : []);
+      const added = () => readdirSync(sessions).filter((name) => !before.has(name));
+      const holds = (chat: string, text: string) =>
+        readdirSync(join(sessions, chat), { recursive: true, withFileTypes: true }).some(
+          (entry) => entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(text),
+        );
+      // OpenClaw 2026.10 logs `cli exec: ... useResume=... session=...` for each run; 2026.11 no longer does. On every
+      // version the chat store shows it: the first run opens one new chat, the second resumes it and opens none.
+      const logsResume = !openclawAtLeast2026_11();
       const first = ask(FACT);
       expect(first.status).toBe(0);
-      expect(first.stderr + first.stdout).toMatch(/useResume=false/);
+      if (logsResume) expect(first.stderr + first.stdout).toMatch(/useResume=false/);
+      const opened = added();
+      expect(opened, "the first run opens one new chat").toHaveLength(1);
+      expect(holds(opened[0]!, "PELICAN-42"), "the new chat holds the first prompt").toBe(true);
 
       const second = ask(ASK);
       expect(second.status).toBe(0);
       expect(replyLines(second.stdout).join("\n")).toContain("PELICAN-42");
       const log = second.stderr + second.stdout;
-      expect(log).toMatch(/useResume=true session=present/);
+      if (logsResume) expect(log).toMatch(/useResume=true session=present/);
+      // A new process (`--local`) answered from the first run's chat: it holds the second prompt too, and no chat was
+      // added (a fresh chat with the host's history would be a new one).
+      expect(added(), "the second run resumes the chat and opens no new one").toEqual(opened);
+      expect(holds(opened[0]!, "What code word did I ask you to remember?"), "the resumed chat holds the second prompt").toBe(true);
 
       // Cursor loses the chat (a deleted or foreign one): the turn fails, clearly, with no fresh chat.
       // The chat is the one session directory the first run added to the agent's home.
-      const lost = readdirSync(sessions).filter((name) => !before.has(name));
+      const lost = added();
       expect(lost).toHaveLength(1);
       rmSync(join(sessions, lost[0]!), { recursive: true, force: true });
       const third = ask(ASK);

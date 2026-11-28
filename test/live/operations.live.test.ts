@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { inspectProcess } from "../../src/core/pid-locks.ts";
 import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
+import { cursorCatalog } from "../regression/harness.ts";
 import {
   ISOLATED_STATE_DIR,
   describeLive,
   openclaw,
   openclawAsync,
+  openclawAtLeast2026_11,
+  openclawVersion,
   replyLines,
   startGateway,
   waitFor,
@@ -235,14 +238,43 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
   }
 
   const mainLocks = () => lockPids("main");
-  const refreshModels = (gateway: TestGateway) =>
-    openclawAsync(["gateway", "call", "models.list", "--params", '{"refresh":true}', "--port", String(gateway.port), "--json"], {
-      timeoutMs: 120_000,
-    });
+  /**
+   * `models.list` with a refresh. OpenClaw 2026.11 answers health before its model runtime is ready, and a call then
+   * fails with a retryable UNAVAILABLE ("catalog generation was superseded", "Chat metadata is starting; retry
+   * shortly"): such a call is made again, for up to a minute.
+   */
+  const refreshModels = async (gateway: TestGateway) => {
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const result = await openclawAsync(["gateway", "call", "models.list", "--params", '{"refresh":true}', "--port", String(gateway.port), "--json"], {
+        timeoutMs: 120_000,
+      });
+      if (result.status === 0 || !/"retryable":\s*true/.test(result.stdout + result.stderr) || Date.now() >= deadline) return result;
+      await sleep(2_000);
+    }
+  };
+  /**
+   * Why a listing check cannot run here, or `undefined` when it can. OpenClaw 2026.11 and later take their model
+   * catalog from catalog.openclaw.ai; where that catalog is unreachable (no network to it) the Gateway runs no provider
+   * catalog, lists no cursor-cli model, and starts no model listing at all (checked on 2026.11.11: no `acp` run in a
+   * minute of refresh calls, also with `models.catalogRefresh.enabled: false`). 2026.10.x runs the plugin's catalog and
+   * never skips.
+   */
+  const listingSkip = async (gateway: TestGateway): Promise<string | undefined> => {
+    if (!openclawAtLeast2026_11()) return undefined;
+    const listed = await waitFor(() => {
+      const rows = cursorCatalog(gateway.port);
+      return !("error" in rows) && rows.cursor.length > 0;
+    }, 90_000, 3_000);
+    const [year, month] = openclawVersion();
+    return listed ? undefined : `OpenClaw ${year}.${month} lists no cursor-cli model here (its catalog comes from catalog.openclaw.ai), so it starts no model listing`;
+  };
 
-  it("locks the model listing's process in the main agent's home while it runs, and leaves no process or lock (real Cursor)", async () => {
+  it("locks the model listing's process in the main agent's home while it runs, and leaves no process or lock (real Cursor)", async (ctx) => {
     useCommand(undefined);
     const gateway = await newGateway();
+    const skip = await listingSkip(gateway);
+    if (skip) ctx.skip(skip);
     // The plugin's catalog keeps a listing for a minute and the host passes no refresh flag, so ask
     // again until a call really starts a listing; the lock shows while its process runs.
     const before = new Set(mainLocks());
@@ -263,7 +295,7 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     const deadline = Date.now() + 200_000;
     while (!seen && Date.now() < deadline) {
       const result = await refreshModels(gateway);
-      expect(result.status).toBe(0);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
       if (!seen) await sleep(5_000);
     }
     polling = false;
@@ -275,7 +307,15 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     expect(groupRows([listed])).toEqual([]);
   }, 400_000);
 
-  it("stops a hung model listing, and releases its lock, by the time a Gateway SIGTERM completes (fake agent)", async () => {
+  it("stops a hung model listing, and releases its lock, by the time a Gateway SIGTERM completes (fake agent)", async (ctx) => {
+    if (openclawAtLeast2026_11()) {
+      // Whether this Gateway runs the plugin's catalog at all, asked with a fake that lists its models at once.
+      useCommand(fakeShim("fake-catalog-probe", `catalog-probe-${stamp}`));
+      const probe = await newGateway();
+      const skip = await listingSkip(probe);
+      await probe.stop();
+      if (skip) ctx.skip(skip);
+    }
     const marker = `listing-${stamp}`;
     useCommand(fakeShim("fake-listing", marker));
     // The fake ignores a closed pipe, so when the Gateway dies only the plugin's unload can stop it.
