@@ -192,8 +192,6 @@ tests = [
   { file = "test/regression/gateway/turn-process.regression.test.ts", name = "#74: `sessions.reset` of a chat ends that chat's cursor-agent process and leaves another chat's running", tier = "gateway", reproduces = true },
 ]
 
-# Backlog bug 40 (no issue of its own, found by the live tier 2026-11-28): the #75 sentence came before the user's text,
-# and a codex model followed the host's closing "reply normally" line instead; the sentence now ends the prompt.
 [[bug]]
 issue = 75
 title = "GPT models under cursor-cli never call structured_output"
@@ -202,8 +200,19 @@ tier = "live"
 fixed = true
 tests = [
   { file = "test/structured-output-hint.test.ts", name = "tells the model to answer through structured_output when the host serves that tool", tier = "unit", reproduces = false },
-  { file = "test/structured-output-hint.test.ts", name = "ends the prompt with the sentence, after the host's appended reply guidance (bug 40)", tier = "unit", reproduces = false },
   { file = "test/live/structured-output.live.test.ts", name = "#75: a collector child with an outputSchema on cursor-cli/gpt-5.5 answers through structured_output and ends done", tier = "live", reproduces = true },
+]
+
+# Backlog bug 40 (found by the live tier 2026-11-28): the #75 sentence came before the user's text, and a codex model
+# followed the host's closing "reply normally" line instead; the sentence now ends the prompt.
+[[bug]]
+issue = 108
+title = "A codex model skips structured_output after the host's reply-normally line"
+family = "structured-output"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/structured-output-hint.test.ts", name = "ends the prompt with the sentence, after the host's appended reply guidance (bug 40)", tier = "unit", reproduces = false },
   { file = "test/live/structured-output.live.test.ts", name = "bug 40: a collector child with an outputSchema on cursor-cli/gpt-5.3-codex answers through structured_output and ends done", tier = "live", reproduces = true },
 ]
 
@@ -327,3 +336,18 @@ tests = [
 # writes. Follow-up (2026-11-28): the sentence alone did not move the model in Cursor's ask mode (0 of 12 live tries),
 # so a no-exec turn offered such a tool runs in agent mode; the live scenario runs in the reporter's conditions
 # (restricted profile, OpenClaw `write` and `edit`): `tools.fs.workspaceOnly` on 2026.10.9+, a cron tool cap on 2026.10.3.
+
+# Backlog bug 34 (found by the live tier 2026-11-28): OpenClaw 2026.11 points a CLI run's TMPDIR, TMP and TEMP at
+# <workspace>/.openclaw/tmp, and cursor-agent wrote its logs there; the CLI processes now get the Gateway's temp dir.
+[[bug]]
+issue = 107
+title = "On OpenClaw 2026.11, cursor-agent writes its logs into the agent's workspace"
+family = "workspace-writes"
+tier = "live"
+fixed = true
+tests = [
+  { file = "src/core/env.test.ts", name = "cliProcessEnv", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "the Gateway's temp dir where the host's points into the workspace", tier = "unit", reproduces = false },
+  { file = "test/regression/gateway/workspace.regression.test.ts", name = "the CLI's runs log into the Gateway's temp dir", tier = "gateway", reproduces = true },
+  { file = "test/live/images-compaction.live.test.ts", name = "leaves only the files the test wrote in the workspace (c)", tier = "live", reproduces = true },
+]

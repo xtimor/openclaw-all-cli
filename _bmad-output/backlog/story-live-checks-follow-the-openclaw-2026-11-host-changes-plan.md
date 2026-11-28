@@ -8,10 +8,10 @@ baseline_revision: '03035c924c96d3bf34733a0e32ec6141f3fc06bd'
 route: 'oneshot'
 route_source: 'auto'
 risk: 'low'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'coordinator'
+lenses_ran: [quick]
+review_loop_iteration: 1
 context: []
 warnings: []
 deferred: []
@@ -91,6 +91,15 @@ deferred: []
 
 ## Review Triage Log
 
+### 2026-11-28 — Review pass 1 (quick, triaged by the coordinator)
+- `[high]` `[patch]` (1) history-continuity (c) only printed the user-visible outcome. It now asserts it: the next turn answers with the fact, a new chat holds the history prompt, and a later turn works. It is red on 2026.10.3 and 2026.11.11. The cause has a plugin half (fixed, bug 36) and a host half (OpenClaw's stale-entry check, reported). See plan 36.
+- `[medium]` `[patch]` (2) skills-system-prompt (e) on 2026.11 passed while the new chat had no context. It now asserts the continuity note on the new chat's first prompt (on 2026.10 the resumed chat gets none), with a new test name and header. The docs say what the user loses. Probe (fake agent): the note is sent. The host's history prompt is sent only with an api_key profile. Not a plugin bug.
+- `[medium]` `[patch]` (3) The negative history-prompt check rested on an unvalidated probe. A new step (b2) on 2026.11 with a profile: a tool list change sends the host's history prompt to a new real Cursor chat, and the chat store holds HISTORY_OPENER and the fact (green on 2026.11.11). On 2026.10 the log line backs the negative.
+- `[medium]` `[patch]` (4) `listingSkip` skipped without checking its cause. It now fetches the catalog URL and skips only when that fails, giving the reason and the elapsed time. A Gateway that lists nothing while the catalog answers fails. The `missing modelProvider` warning is bug 37 (fixed).
+- `[low]` `[patch]` (5) (c) leftovers: `await stopped.stop()` moved inside the try, and the shared `chatStore`/`chats()`/`newChatsHolding` helpers used.
+- `[medium]` `[patch]` (6) docs/providers/cursor.md, Models: the 2026.11 retryable UNAVAILABLE at start, and no models (and no plugin listing) without catalog.openclaw.ai.
+- `[medium]` `[patch]` (7) ledger: #107 added. Bug 40's two tests moved from #75 into a new #108 entry. CHANGELOG links added.
+
 ## Verification
 
 **Commands:**
@@ -101,4 +110,20 @@ deferred: []
 - 2026.11.11, six files: 29 passed, 2 skipped. The skips are the two listing checks: "OpenClaw 2026.11 lists no cursor-cli model here (its catalog comes from catalog.openclaw.ai)".
 - history-continuity again on 2026.11.11, with the fresh-retry assertion in (c): 5 passed.
 - 2026.10.3, six files: 31 passed. The listing checks run and pass, and (c) is green with the Gateway restart.
+
+**Results after review pass 1 (2026-11-28), plugin sha256 1d1761a4:**
+- Live, history-continuity + skills-system-prompt + session-resume:
+  - 2026.11.11: 15 passed, 1 failed, (c) (host half of bug 36).
+  - 2026.10.3: 14 passed, 1 skipped ((b2), 2026.11 only), 1 failed, (c), same cause.
+  - Usage ledger: 23 and 21 Cursor events.
+- Live operations `-t listing`:
+  - 2026.11.11: both skipped (the catalog fetch failed, a proxy refusal in about 300 ms).
+  - 2026.10.3: both passed.
+- Gateway tier: `latest` 24 passed, 4 skipped; 2026.10.3 26 passed, 2 skipped. `npm test`: 2207 passed.
 - `npm run typecheck`, `npm test`: green.
+
+## Auto Run Result
+
+Status: built
+Blocking condition: none for this story. Its check (c) stays red until OpenClaw fixes its half of bug 36.
+Review: review pass 1 (quick, triaged by the coordinator); all 7 items patched. The owner's review of the batch is next.

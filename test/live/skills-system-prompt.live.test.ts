@@ -2,13 +2,16 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { CONTINUITY_NOTE } from "../../src/core/execute.ts";
 import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
 import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, freshDir, openclaw, openclawAtLeast2026_11 } from "./harness.ts";
 
 // AD-15 with parity rows P11 (skills) and P12 (system prompt). Real Cursor sees OpenClaw's system
 // prompt: a reply rule that lives only in the workspace's SOUL.md (OpenClaw injects it, Cursor does not
 // load it natively), and a workspace skill that Cursor reads with its native read. A fake agent shows
-// that a changed tool list keeps the chat and that the new block reaches it.
+// what a changed tool list does to the chat: OpenClaw 2026.10 keeps it, and the new block reaches it; 2026.11 ends it
+// (`prompt-tools`), and the new chat gets the new block and the plugin's continuity note, since Cursor no longer
+// has the earlier turns.
 // Run `npm run dev:install` first. The real turns need a Cursor login or CURSOR_API_KEY.
 describeLive("skills and system prompt (P11, P12)", () => {
   const root = mkdtempSync(join(tmpdir(), "oac-live-sysprompt-"));
@@ -118,7 +121,7 @@ describeLive("skills and system prompt (P11, P12)", () => {
   });
 
   let driftRuns = 0;
-  it("sends the block once for an unchanged prompt, and sends the new block when the tool list changes (e)", () => {
+  it("sends the block once for an unchanged prompt; a tool list change sends the new block, to the same chat on OpenClaw 2026.10 and to a new chat with the continuity note on 2026.11 (e)", () => {
     const log = join(root, "drift.jsonl");
     const store = join(root, "drift-store");
     freshDir(store);
@@ -161,7 +164,9 @@ describeLive("skills and system prompt (P11, P12)", () => {
     if (openclawAtLeast2026_11()) {
       // OpenClaw 2026.11 ends the CLI session itself when the prompt's tool list changes (`resolveCliSessionReuse`:
       // `prompt-tools` invalidates; 2026.10 reused the session with drift). The host owns the session binding (AD-5),
-      // so the plugin opens the new chat it asks for: a new chat, no load, and the new block in full.
+      // so the plugin opens the new chat it asks for: a new chat, no load, and the new block in full. Cursor's context
+      // of the earlier turns is gone, so the new chat's first prompt must carry the continuity note (it points the
+      // model to `sessions_history`); with a Cursor API-key profile the host also sends its history prompt.
       expect(third.raw, evidence).toMatch(/cli session reset: provider=cursor-cli reason=prompt-tools/);
       expect(chats, evidence).toHaveLength(2);
       expect(methods, evidence).toContain("session/new");
@@ -182,5 +187,10 @@ describeLive("skills and system prompt (P11, P12)", () => {
     expect(resent[0]).not.toBe(unchanged[0]);
     expect(unchanged[0]).toContain("agents_list");
     expect(resent[0]).not.toContain("agents_list");
+    // The note goes on the first prompt of a fresh chat only: the first run's chat got it, the resumed run did not.
+    expect(unchanged[0]).toContain(CONTINUITY_NOTE);
+    expect(unchanged[1]).not.toContain(CONTINUITY_NOTE);
+    if (openclawAtLeast2026_11()) expect(resent[0], evidence).toContain(CONTINUITY_NOTE);
+    else expect(resent[0], evidence).not.toContain(CONTINUITY_NOTE);
   }, LIVE_TIMEOUT_MS * 2);
 });

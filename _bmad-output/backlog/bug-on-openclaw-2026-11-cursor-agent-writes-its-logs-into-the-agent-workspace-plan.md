@@ -8,10 +8,10 @@ baseline_revision: '03035c924c96d3bf34733a0e32ec6141f3fc06bd'
 route: 'oneshot'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'coordinator'
+lenses_ran: [quick]
+review_loop_iteration: 1
 context: []
 warnings: []
 deferred: []
@@ -93,6 +93,10 @@ deferred: []
 
 ## Review Triage Log
 
+### 2026-11-28 — Review pass 1 (quick, triaged by the coordinator; items for this plan)
+- `[medium]` `[patch]` (7) No ledger entry for the issue now filed. Added the #107 entry (the four tests of the draft) and the #107 link on the CHANGELOG line.
+- The other items of the pass are about ticket 35's live checks and the new bugs 36 and 37 (their own plans).
+
 ## Verification
 
 **Commands:**
@@ -109,3 +113,9 @@ deferred: []
 - Live, real cursor-agent 2026.11.11-b912975, six affected files:
   - 2026.11.11: 29 passed, 2 skipped (the model-listing checks, no catalog here; ticket 35). `images-compaction` (c) and `success-signal` are green.
   - 2026.10.3: 31 passed.
+
+## Auto Run Result
+
+Status: built
+Blocking condition: none
+Review: review pass 1 (quick, triaged by the coordinator); its item for this plan is patched (ledger #107). The owner's review of the batch is next.
