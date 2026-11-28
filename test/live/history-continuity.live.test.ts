@@ -229,14 +229,42 @@ describeLive("chat continuity across a model switch (P15)", () => {
   );
 
   it(
-    "(c) with a profile, a lost cursor-cli chat gets the host's history prompt (the fresh retry itself is recorded)",
+    "(b2) with a profile on OpenClaw 2026.11, a tool list change starts a Cursor chat that holds the host's history prompt",
+    async (ctx) => {
+      expect(profileAdded, "step (b) must run first").toBe(true);
+      // OpenClaw 2026.11 ends the CLI session when the prompt's tool list changes (`prompt-tools`) and, with a profile,
+      // sends its history prompt to the new chat. That the chat store then holds HISTORY_OPENER is what makes its
+      // absence in (a) and (b) mean "no history prompt" on 2026.11, which logs no `historyPrompt=` field.
+      if (!openclawAtLeast2026_11()) ctx.skip("OpenClaw 2026.10 keeps the chat on a tool list change, and logs historyPrompt= itself");
+      const id = sessionId("b2");
+      const fact = word("PLUM");
+      const first = ask("cursor-cli/auto", id, `Remember this: the code word is ${fact}. Say ok.`);
+      expect(first.status, first.raw).toBe(0);
+      const before = chats();
+      expect(openclaw(["config", "set", "tools.deny", '["agents_list"]', "--strict-json"]).status).toBe(0);
+      try {
+        const next = ask("cursor-cli/auto", id, question);
+        expect(next.status, next.raw).toBe(0);
+        expect(next.log, next.raw).toMatch(/cli session reset: provider=cursor-cli reason=prompt-tools/);
+        const reseeded = newChatsHolding(before, HISTORY_OPENER);
+        expect(reseeded, `new chats: ${JSON.stringify([...chats()].filter((chat) => !before.has(chat)))}`).toHaveLength(1);
+        expect(chatHolds(reseeded[0]!, fact), "the history prompt carries the earlier turn").toBe(true);
+        expect(next.reply).toContain(fact);
+      } finally {
+        openclaw(["config", "unset", "tools.deny"]);
+      }
+    },
+    LIVE_TIMEOUT_MS * 2,
+  );
+
+  it(
+    "(c) with a profile, a lost cursor-cli chat is answered from the host's history prompt, and later turns work without /reset",
     async () => {
       expect(profileAdded, "step (b) must run first").toBe(true);
       const id = `agent:main:${sessionId("c")}`;
       const fact = word("FIG");
-      const cursorHome = join(ISOLATED_STATE_DIR, "agents", "main", "agent", "openclaw-all-cli", "cursor-cli");
-      const sessions = join(cursorHome, "acp-sessions");
-      const before = new Set(existsSync(sessions) ? readdirSync(sessions) : []);
+      const cursorHome = join(chatStore, "..");
+      const before = chats();
       const first = ask("cursor-cli/auto", id, `Remember this: the code word is ${fact}. Say ok.`, "--session-key");
       expect(first.status, first.raw).toBe(0);
       // The chat is lost only once no process holds it: the turn's cursor-agent stays warm for the next turn and
@@ -247,21 +275,17 @@ describeLive("chat continuity across a model switch (P15)", () => {
       const agentPids = lockedPids(join(cursorHome, "pids"));
       expect(agentPids.length, "the first turn left no cursor-agent pid lock").toBeGreaterThan(0);
       const stopped = gateway;
-      await stopped.stop();
       let restarted = false;
       try {
+        await stopped.stop();
         const gone = await waitFor(() => !running(-stopped.pid) && agentPids.every((pid) => !running(pid)), 30_000, 250);
         const left = [...(running(-stopped.pid) ? [`Gateway process group ${stopped.pid}`] : []), ...agentPids.filter(running).map((pid) => `cursor-agent ${pid}`)];
         expect(gone, `still running 30 s after the Gateway stop: ${left.join(", ")}`).toBe(true);
         // The new native chat is the new directory that holds the fact (a model listing may add another).
-        const holdsFact = (dir: string) =>
-          readdirSync(join(sessions, dir), { recursive: true, withFileTypes: true }).some(
-            (entry) => entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(fact),
-          );
-        const created = readdirSync(sessions).filter((name) => !before.has(name) && holdsFact(name));
-        const added = readdirSync(sessions).filter((name) => !before.has(name));
+        const created = newChatsHolding(before, fact);
+        const added = [...chats()].filter((chat) => !before.has(chat));
         expect(created, `new chat dirs: ${JSON.stringify(added)}; holding the fact: ${JSON.stringify(created)}; first reply: ${first.raw}`).toHaveLength(1);
-        rmSync(join(sessions, created[0]!), { recursive: true, force: true });
+        rmSync(join(chatStore, created[0]!), { recursive: true, force: true });
         gateway = await startGateway(PORT);
         restarted = true;
       } finally {
@@ -292,14 +316,23 @@ describeLive("chat continuity across a model switch (P15)", () => {
           `CLI session failed, clearing before fresh retry: provider=cursor-cli sessionKey=${id} reason=session_expired`,
         );
       }
-      // The host then may retry once with a fresh chat that gets its history prompt. Recorded, not asserted: on OpenClaw
-      // 2026.10.3 through a Gateway the host cannot clear the stale binding (its session entry copy has an old
-      // activeWriterRunId), so the retry is skipped. On 2026.11.11 the clearing of the binding in its store comes back
-      // empty, so no `cli session recovery retry` follows and the turn ends in `cli terminal failure`.
+      // What the user must get (bug 36): the host retries once with a fresh chat that gets its history prompt, the turn
+      // answers from it, and the chat goes on without /reset. The plugin's half: a lost chat fails before the run
+      // registers with the host, so the run's MCP grant stays for that retry. The host's half is missing on OpenClaw
+      // 2026.10.3 and 2026.11.11: it clears the stale binding against its turn-start copy of the session entry, whose
+      // activeWriterRunId is an older run's, so the clear is refused, no `cli session recovery retry` runs, and the
+      // turn ends in `cli terminal failure` (backlog bug 36). Until OpenClaw fixes that, this step is red.
       const reseeded = newChatsHolding(beforeNext, HISTORY_OPENER);
-      process.stderr.write(
-        `P15 probe (c): retry=${next.log.includes("cli session recovery retry")}; chats with the history prompt=${reseeded.length}; status=${next.status}; knewFact=${next.reply.includes(fact)}\n`,
-      );
+      const hostLines = next.log
+        .split("\n")
+        .filter((line) => /session_expired|fresh retry|recovery retry|terminal failure|grant/i.test(line))
+        .join("\n");
+      const outcome = `retry=${next.log.includes("cli session recovery retry")}; chats with the history prompt=${reseeded.length}; status=${next.status}; reply=${JSON.stringify(next.reply.slice(0, 200))}\n--- log:\n${hostLines}`;
+      expect(next.status, outcome).toBe(0);
+      expect(next.reply, outcome).toContain(fact);
+      expect(reseeded, outcome).toHaveLength(1);
+      const later = ask("cursor-cli/auto", id, "Say ok.", "--session-key");
+      expect(later.status, later.raw).toBe(0);
     },
     LIVE_TIMEOUT_MS * 2,
   );

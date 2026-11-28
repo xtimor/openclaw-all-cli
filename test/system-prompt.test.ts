@@ -124,6 +124,9 @@ describe("system prompt delivery (P12)", () => {
     const btw1 = await turn(agentDir, log, "say:btw1", { ...side, systemPrompt: other });
     await turn(agentDir, log, "say:btw2", { ...side, systemPrompt: other });
     expect(btw1.sessionId).toBeUndefined();
+    // The side questions' discard removed their chat's directory, which only this fake shares with the main chat (one
+    // id for all). Real Cursor gives every chat its own id: put the main chat's directory back, so the resume finds it.
+    mkdirSync(join(homeDirFor(agentDir, "cursor-cli"), "acp-sessions", first.sessionId!), { recursive: true });
     await turn(agentDir, log, "say:two", { sessionId: first.sessionId!, useResume: true, systemPrompt: S });
     const sent = prompts(log);
     expect(sent[1]).toBe(`${systemPromptBlock(other)}\n\nsay:btw1`);

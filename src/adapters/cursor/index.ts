@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpSession } from "../../transports/acp/session.ts";
@@ -451,8 +451,25 @@ async function listModels(params: ListModelsParams): Promise<readonly CliModel[]
  */
 async function removeListingSession(env: Record<string, string | undefined>, sessionId: string): Promise<void> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(sessionId)) return;
+  await rm(join(chatStoreOf(env), sessionId), { recursive: true, force: true }).catch(() => {});
+}
+
+/** Where Cursor keeps its ACP chats, one folder per session id, for the home the env names. */
+function chatStoreOf(env: Record<string, string | undefined>): string {
   const configDir = env.CURSOR_CONFIG_DIR?.trim() || join(env.HOME?.trim() || homedir(), ".cursor");
-  await rm(join(configDir, "acp-sessions", sessionId), { recursive: true, force: true }).catch(() => {});
+  return join(configDir, "acp-sessions");
+}
+
+/**
+ * Whether Cursor has the chat: its folder in the chat store. `undefined` when there is no store at all (a Cursor that
+ * keeps chats elsewhere, or a home that never held one), so only a store without the chat counts as a lost chat.
+ */
+async function chatStored(env: Record<string, string | undefined>, sessionId: string): Promise<boolean | undefined> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(sessionId)) return undefined;
+  const store = chatStoreOf(env);
+  const isDir = (path: string) => stat(path).then((info) => info.isDirectory(), () => undefined);
+  if ((await isDir(store)) !== true) return undefined;
+  return (await isDir(join(store, sessionId))) === true;
 }
 
 /** ACP's `auth_required` JSON-RPC error code. */
@@ -578,6 +595,7 @@ export const cursorAdapter: CliAdapter = {
   listModels,
   complete,
   discardSession: ({ env, sessionId }) => removeListingSession(env, sessionId),
+  sessionStored: ({ env, sessionId }) => chatStored(env, sessionId),
   readUsage: usageReader.read,
   readQuota: quotaReader.read,
 };

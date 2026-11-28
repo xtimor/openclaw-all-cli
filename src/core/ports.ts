@@ -605,4 +605,11 @@ export interface CliAdapter {
    * new chat, never for a resumed one. Failures are ignored.
    */
   discardSession?(params: { env: Record<string, string>; sessionId: string }): Promise<void>;
+  /**
+   * Optional. Whether the CLI has a native chat stored under this id in the home the env names: `false` only when
+   * the store is there and the chat is not (deleted, or another home's), `undefined` when the adapter cannot tell.
+   * The core asks it before a resume registers the turn with the host: a lost chat then fails as `session_expired`
+   * before the run's MCP grant is used, so the host's fresh retry can still register it (P15). Never throws.
+   */
+  sessionStored?(params: { env: Record<string, string>; sessionId: string }): Promise<boolean | undefined>;
 }

@@ -289,6 +289,21 @@ describe("cursor adapter", () => {
       }
     });
 
+    it("says a chat is stored only by its folder in an existing chat store, and cannot tell without a store (bug 36)", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "oac-cursor-"));
+      try {
+        const stored = (sessionId: string) => cursorAdapter.sessionStored!({ env: { CURSOR_CONFIG_DIR: dir }, sessionId });
+        // No store at all: a Cursor that keeps chats elsewhere, or a home that never held one.
+        await expect(stored("user-chat")).resolves.toBeUndefined();
+        mkdirSync(join(dir, "acp-sessions", "user-chat"), { recursive: true });
+        await expect(stored("user-chat")).resolves.toBe(true);
+        await expect(stored("deleted-chat")).resolves.toBe(false);
+        await expect(stored("../acp-sessions")).resolves.toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("looks for the session directory under the HOME the child was given when no config dir is set", async () => {
       const home = mkdtempSync(join(tmpdir(), "oac-cursor-"));
       try {

@@ -224,6 +224,24 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     if (result !== "ok") warn(result.warning);
   }
 
+  /**
+   * A resume of a chat the CLI no longer has fails here, as `session_expired`, before anything is registered with the
+   * host (P15, bug 36). Failing later, at `session/load`, closes the registered handle, and the host then revokes the
+   * run's MCP grant, which its fresh retry (the same run, with its history prompt) needs. The message names "session
+   * not found", the words the host classifies by, as the transport's own load error does. A chat the adapter cannot
+   * vouch for either way goes on to the load, as before.
+   */
+  async function ensureChatStored(ctx: ExecuteContext): Promise<void> {
+    const sessionId = modeOf(ctx) === "agent" && ctx.useResume ? ctx.sessionId : undefined;
+    if (!sessionId || !adapter.sessionStored) return;
+    const stored = await adapter.sessionStored({ env: processEnv(ctx), sessionId }).catch(() => undefined);
+    if (stored !== false) return;
+    throw new CliError({
+      code: "session_expired",
+      message: `CLI session not found: the CLI does not know session "${sessionId}" in this agent's home (the chat belongs to another agent or was deleted), so it cannot resume.`,
+    });
+  }
+
   /** A process opened for this turn, or the record that says why it could not be. */
   type Fresh = { entry: OpenEntry } | { record: CoreRecord };
 
@@ -239,6 +257,7 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     let fresh: LiveEntry;
     try {
       await ensureVersion(ctx);
+      await ensureChatStored(ctx);
       fresh = await createLiveEntry(liveEntryDeps, reuseKey(ctx, home, authProfileId, shell.hostShell, thinkingLevel, keyFingerprint(adapter, ctx, home)), ctx, live, withMcp);
     } catch (error) {
       if (ctx.abortSignal?.aborted) throw error;

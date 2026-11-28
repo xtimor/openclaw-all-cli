@@ -1710,6 +1710,43 @@ describe("createExecute reuse key and resume (AD-5, AD-13)", () => {
     expect(parsed(records)).toEqual([{ kind: "result", errorText: expect.stringContaining("session not found") }]);
   });
 
+  it("fails a resume of a chat the CLI no longer stores as session_expired before it registers the run or opens a process (bug 36)", async () => {
+    const { adapter, opens, versionChecks } = makeAdapter();
+    const asked: Array<{ env: Record<string, string>; sessionId: string }> = [];
+    adapter.sessionStored = async (params) => {
+      asked.push(params);
+      return false;
+    };
+    const { live, calls } = makeLive();
+    const records = await run(createExecute(adapter, { home: HOME }), makeCtx({ liveSession: live, env: usableEnv, useResume: true, sessionId: "lost-1" }));
+    expect(records.at(-1)).toMatchObject({
+      type: "result",
+      is_error: true,
+      event: { kind: "error", error: { code: "session_expired", message: expect.stringContaining("session not found") } },
+    });
+    // Asked in the turn's home, after the version check, and before anything the host's grant hangs on.
+    expect(asked).toEqual([{ env: expect.objectContaining({ ACME_HOME: HOME.env.ACME_HOME }), sessionId: "lost-1" }]);
+    expect(versionChecks).toHaveLength(1);
+    expect(opens).toEqual([]);
+    expect(calls).toMatchObject({ register: 0, activate: 0, remove: 0 });
+  });
+
+  it("goes on to the load when the adapter stores the chat or cannot tell, and never asks for a new chat or a side question", async () => {
+    for (const answer of [true, undefined]) {
+      const { adapter, opens } = makeAdapter();
+      const asked: string[] = [];
+      adapter.sessionStored = async ({ sessionId }) => {
+        asked.push(sessionId);
+        return answer;
+      };
+      await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "kept-1" }));
+      expect(opens.map((open) => open.resumeSessionId)).toEqual(["kept-1"]);
+      await run(createExecute(adapter, { home: HOME }), makeCtx());
+      await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "kept-1", executionMode: "side-question" }));
+      expect(asked).toEqual(["kept-1"]);
+    }
+  });
+
   describe("two processes, one chat", () => {
     it("closes an idle process that holds the chat before it loads the chat in another", async () => {
       const order: string[] = [];

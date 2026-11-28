@@ -500,6 +500,8 @@ rl.on("line", (line) => {
       sessions.set(moved ?? params.sessionId, session);
       mcpServers.set(moved ?? params.sessionId, params.mcpServers ?? []);
       if (moved) saveSession(moved, session);
+      // Like session/new: the chat it moved to has its own directory in the config dir.
+      if (moved && process.env.CURSOR_CONFIG_DIR) mkdirSync(join(process.env.CURSOR_CONFIG_DIR, "acp-sessions", moved), { recursive: true });
       // Like a real agent, replay history as updates before answering.
       update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "HISTORY" } });
       return reply(id, {
