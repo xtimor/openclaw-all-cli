@@ -26,7 +26,8 @@
 //   results), GATE_GATEWAY_RESULTS, GATE_UI_RESULTS, GATE_LIVE_RESULTS (their `results` outputs, JSON), GATE_RESULTS_DIR
 //   (holds gateway/, ui/, live/ with the downloaded result-<version>.json files, read when an output is missing),
 //   GATE_GATEWAY_VERSIONS, GATE_UI_VERSIONS, GATE_LIVE_VERSIONS (the requests each call was given, space-separated, e.g.
-//   `min latest`: a tier missing a result for one is red; the live override needs GATE_LIVE_VERSIONS), GATE_LIVE_RED_REASON.
+//   `min extended-stable latest`, or `latest` for live: a tier missing a result for one is red; the live override needs
+//   GATE_LIVE_VERSIONS), GATE_LIVE_RED_REASON.
 //   Also GITHUB_STEP_SUMMARY and GITHUB_OUTPUT (`verdict=pass|fail`) when set.
 //   Exit 0 on pass, 1 on red, 2 on usage.
 // check: exit 0 when the gate file says pass for this sha256 and version (prints the one summary line, writes the notes

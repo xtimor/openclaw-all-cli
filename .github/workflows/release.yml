@@ -8,7 +8,8 @@ name: Release
 #   gateway  regression.yml, Gateway tier (T2) on min, extended-stable and latest, on that .tgz
 #   ui       regression.yml, Control UI tier (T3) on the same versions, on that .tgz
 #   live     regression.yml, live tier (T4: the real cursor-agent and Cursor, key from the environment `regression`) on
-#            min and latest, on that .tgz
+#            latest only, on that .tgz (owner decision 2026-11-29: one live version for cost, about 8.5M Cursor tokens
+#            and 1.5 h; min stays covered by the Gateway and Control UI tiers)
 #   gate     scripts/release-gate.mjs decide: T1-T3 red stops the run, no override; T4 red stops it unless the owner's
 #            "release despite red" reason is in `live_red_reason` (it goes into the release notes); the combined summary
 #   issues   scripts/release-loop.mjs file-issues (ticket 4.8, a dispatch on main only): each red scenario of the gate
@@ -145,7 +146,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/regression.yml
     with:
-      versions: min latest
+      versions: latest
       tier: live
       live_turn_cap: 400
       tgz_artifact: ${{ needs.prepare.outputs.tgz_artifact }}
@@ -207,7 +208,7 @@ jobs:
           # needs a live result for each).
           GATE_GATEWAY_VERSIONS: min extended-stable latest
           GATE_UI_VERSIONS: min extended-stable latest
-          GATE_LIVE_VERSIONS: min latest
+          GATE_LIVE_VERSIONS: latest
           # Only a dispatch has it; a tag push never overrides.
           GATE_LIVE_RED_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.live_red_reason || '' }}
       - if: always()

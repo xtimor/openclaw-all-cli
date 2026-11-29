@@ -82,7 +82,7 @@ describe("release.yml: nothing publishes while a tier is red", () => {
   });
 
   it("each tier calls regression.yml on the prepared tarball with the release's versions", () => {
-    const expected = { gateway: ["gateway", "min extended-stable latest"], ui: ["ui", "min extended-stable latest"], live: ["live", "min latest"] } as const;
+    const expected = { gateway: ["gateway", "min extended-stable latest"], ui: ["ui", "min extended-stable latest"], live: ["live", "latest"] } as const;
     for (const [id, [tier, versions]] of Object.entries(expected)) {
       const text = job(id);
       expect(text).toContain("needs: prepare");
