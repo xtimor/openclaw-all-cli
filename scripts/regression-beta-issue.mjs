@@ -12,7 +12,8 @@
 // (scripts/issue-flow/transitions.mjs, regressionRunVerdict). A run with `force_red` (--forced true) is no finding: its marker says
 // `forced`, which is never trusted, and its issue gets no `source:regression` and no type, so it goes through triage.
 // A run comments only on an open issue this script opened (author github-actions[bot], its marker on the first line) of the same
-// kind (forced or not); a `regression:beta` label someone put on another issue never stops a new one. Dependency-free, like
+// kind (forced or not); a `regression:beta` label someone put on another issue never stops a new one. A re-run attempt of the
+// workflow (GITHUB_RUN_ATTEMPT > 1) files nothing: its issue would never be trusted; dispatch a new run. Dependency-free, like
 // scripts/regression-ledger.mjs.
 //
 //   GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/regression-beta-issue.mjs report \
@@ -193,6 +194,13 @@ async function main(argv, env) {
   const options = parseArgs(argv);
   if (options.outcome !== "failure") {
     console.log(`regression-beta-issue: the regression run's result is ${options.outcome}: nothing to report`);
+    return 0;
+  }
+  // The issue flow trusts an issue only inside its run's first attempt (scripts/issue-flow/transitions.mjs,
+  // regressionRunVerdict): an issue from a re-run attempt would never be trusted, so a re-run files nothing.
+  const attempt = String(env.GITHUB_RUN_ATTEMPT ?? "").trim();
+  if (attempt !== "" && attempt !== "1") {
+    console.log(`regression-beta-issue: run attempt ${line(attempt)}: a re-run files no issue (the issue flow trusts only a run's first attempt); dispatch a new run of Regression beta instead`);
     return 0;
   }
   const token = (env.GITHUB_TOKEN ?? "").trim();

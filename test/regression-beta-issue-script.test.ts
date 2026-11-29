@@ -205,6 +205,18 @@ describe("report", () => {
     expect(issues[0]?.state).toBe("open");
   });
 
+  it("a re-run attempt of a red run files nothing and says to dispatch a new run (its issue would never be trusted)", async () => {
+    issues = [openIssue(7)];
+    const result = await run(["report", "--outcome", "failure", "--results", resultsFile(red), "--run-url", RUN_URL], { GITHUB_RUN_ATTEMPT: "2" });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("run attempt 2: a re-run files no issue");
+    expect(result.stdout).toContain("dispatch a new run of Regression beta instead");
+    expect(calls).toEqual([]);
+    // The first attempt files as before.
+    expect((await run(["report", "--outcome", "failure", "--results", resultsFile(red), "--run-url", RUN_URL], { GITHUB_RUN_ATTEMPT: "1" })).code).toBe(0);
+    expect(writes()).toHaveLength(1);
+  });
+
   it("reports a run once: a re-run of the same run after it opened or commented changes nothing", async () => {
     expect((await report("failure", resultsFile(red))).code).toBe(0);
     const again = await report("failure", resultsFile(red));

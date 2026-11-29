@@ -5,7 +5,7 @@
 // before it publishes; 3 red rounds or a flake stop the loop with a report to the owner. Dependency-free.
 //
 //   GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/release-loop.mjs file-issues --gate <release-gate dir>
-//     --out <issues.json> --run-url <url> [--run-id <id>] [--forced true|false] [--ledger <ledger.toml>]
+//     --out <issues.json> --run-url <url> [--run-id <id>] [--forced none|gateway|ui|live|true|false] [--ledger <ledger.toml>]
 //     [--rehearsal true|false] [--writer <login>]
 //   node scripts/release-loop.mjs next --round <dir> [--round <dir> ...] [--main <sha>] [--out <decision.json>]
 //   GITHUB_TOKEN=... node scripts/release-loop.mjs mark-flaky --decision <decision.json> [--rehearsal true|false]
@@ -18,8 +18,9 @@
 // is `infra`: no issue, and the loop stops. A row for another tarball or with refused turns, and every row of a cancelled
 // or skipped tier, name no scenario at all: their failed tests are not this tarball's complete run. Live tests go by
 // name only, never by failure message (it can quote Cursor's answers). A run with `force_red` (a `force_red:` entry in a
-// row, or --forced true from the dispatch input) is no finding: all of it becomes one `forced` finding that lists the
-// other reds of the run (`also`), never trusted.
+// row, or --forced <tier> from the dispatch input) is no finding: all of it becomes one `forced` finding (its `tiers` only the
+// tiers whose usable result shows the forced failure, else only the input) that lists the other reds of the run (`also`, never
+// filed), never trusted. A forced round is neither green nor red for flake detection.
 //
 // file-issues (release.yml job `issues`, `issues: write`, GITHUB_TOKEN, a dispatch on main only; first run attempt only:
 // a re-run attempt files nothing, since the issue flow trusts only issues from a run's first attempt). Writes
@@ -125,6 +126,8 @@ const isForcedEntry = (entry) => String(entry).startsWith("force_red:");
  * requests the gate got. `forced` (the dispatch input force_red was set) makes the whole run one forced finding.
  */
 export function findingsOf(input, verdict = "", { forced = false } = {}) {
+  // `forced`: true, or the dispatch input's tier (gateway, ui, live); "none", false, or anything else is not forced.
+  const forcedInput = typeof forced === "string" && TIER_IDS.includes(forced) ? forced : "";
   const sha256 = String(input?.sha256 ?? "");
   const scenarios = new Map();
   const infra = [];
@@ -210,14 +213,13 @@ export function findingsOf(input, verdict = "", { forced = false } = {}) {
   }
   // Red first, then flaky, then forced; otherwise in the order the rows name them.
   let findings = [...scenarios.values()].sort((a, b) => KIND_RANK[b.kind] - KIND_RANK[a.kind]);
-  const isForced = forced === true || sawForced;
+  const isForced = forced === true || forcedInput !== "" || sawForced;
   if (isForced && findings.length > 0) {
     // A forced run is no finding: its results exercise the issue path only. Its other reds are listed, never filed.
+    // `tiers` and `versions` are only the forced rows' (a usable result with a force_red entry); `input` the dispatch input.
     const one = scenarios.get(FORCED_KEY) ?? { key: FORCED_KEY, tier: "forced", file: "", name: "force_red", kind: "forced", versions: [], tiers: [] };
     const also = findings.filter((f) => f.kind !== "forced").map(({ key, tier, file, name, kind, versions }) => ({ key, tier, file, name, kind, versions }));
-    for (const f of also) for (const v of f.versions) if (!one.versions.includes(v)) one.versions.push(v);
-    for (const f of also) if (!one.tiers.includes(f.tier)) one.tiers.push(f.tier);
-    findings = [{ ...one, also }];
+    findings = [{ ...one, ...(forcedInput ? { input: forcedInput } : {}), also }];
   }
   return {
     schema: 1,
@@ -268,26 +270,36 @@ function versionsText(finding) {
 
 function issueTitle(finding, mode) {
   const prefix = mode === "rehearsal" ? "[rehearsal] " : "";
-  if (finding.kind === "forced") return `${prefix}Release run red on purpose (force_red): ${(finding.tiers ?? []).map((t) => TIER_TITLES[t] ?? t).join(", ")}`;
+  if (finding.kind === "forced") {
+    const tiers = Array.isArray(finding.tiers) ? finding.tiers : [];
+    return tiers.length > 0 ? `${prefix}Release run red on purpose (force_red): ${tierNames(tiers).join(", ")}` : `${prefix}Release run red on purpose (force_red${finding.input ? ` ${flat(finding.input, 20)}` : ""}): no forced result`;
+  }
   const what = finding.kind === "flaky" ? "is flaky" : "is red";
   return `${prefix}Release regression: ${TIER_TITLES[finding.tier]} ${flat(finding.name, 140)} ${what} on OpenClaw ${finding.versions.join(", ")}`.slice(0, 250);
 }
 
 const scenarioText = (f) => `${TIER_TITLES[f.tier] ?? f.tier} ${code(testPath(f), 200)} > ${code(f.name, NAME_MAX)} (${f.kind}, OpenClaw ${versionsText(f)})`;
-const forcedTiers = (finding) => (finding.tiers ?? []).map((t) => code(TIER_TITLES[t] ?? t)).join(", ") || "no tier";
+const tierNames = (tiers) => tiers.map((t) => TIER_TITLES[t] ?? t);
+/** What was forced: the tiers whose usable result carries the force_red failure, else only the dispatch input. */
+function forcedWhat(finding) {
+  const tiers = Array.isArray(finding.tiers) ? finding.tiers : [];
+  if (tiers.length > 0) return `the dispatch input \`force_red\` failed ${tierNames(tiers).map((t) => code(t)).join(", ")} after the tier ran`;
+  const input = finding.input ? ` (\`${flat(finding.input, 20)}\`)` : "";
+  return `the dispatch input \`force_red\`${input} was set, but no usable result shows the forced failure (the forced tier did not run to its end, or its result is for another tarball)`;
+}
 
 /** The other reds of a forced run: listed, never filed (the next dry run without force_red files them). */
 function alsoLines(finding) {
   const also = Array.isArray(finding.also) ? finding.also : [];
   if (also.length === 0) return [];
-  return ["", "Also red in this run, not filed (a forced run's results are no findings; the next dry run without `force_red` files them):", "", ...also.map((f) => `- ${scenarioText(f)}`)];
+  return ["", "Also red in this run (not filed: a forced run's results are no findings, and the next dry run without `force_red` files them):", "", ...also.map((f) => `- ${scenarioText(f)}`)];
 }
 
 function issueBody(finding, ctx, mode, cameBack) {
   const out = [marker(ctx.runId, mode), scenarioLine(finding)];
   if (finding.kind === "forced") {
     out.push(
-      `The release run ${ctx.runUrl} was red on purpose: the dispatch input \`force_red\` failed ${forcedTiers(finding)} after the tier ran, to show the gate stops the run before publish. It is no regression finding, so it has no \`source:regression\` and no type, and it goes through triage like any issue. While this issue is open, a later forced run comments here instead of opening another.`,
+      `The release run ${ctx.runUrl} was red on purpose: ${forcedWhat(finding)}, to show the gate stops the run before publish. It is no regression finding, so it has no \`source:regression\` and no type, and it goes through triage like any issue. While this issue is open, a later forced run comments here instead of opening another.`,
       "",
       `Run: ${ctx.runUrl}`,
       ...alsoLines(finding),
@@ -320,7 +332,7 @@ function issueBody(finding, ctx, mode, cameBack) {
 function commentBody(finding, ctx, mode, known, stopped = "") {
   const out = [commentMarker(ctx.runId, finding.key)];
   if (finding.kind === "forced") {
-    out.push(`Red on purpose again in the release run ${ctx.runUrl}: the dispatch input \`force_red\` failed ${forcedTiers(finding)} (tarball ${code(ctx.version || "?", 60)}, sha256 ${code(ctx.sha256 || "?", 80)}).`, ...alsoLines(finding));
+    out.push(`Red on purpose again in the release run ${ctx.runUrl}: ${forcedWhat(finding)} (tarball ${code(ctx.version || "?", 60)}, sha256 ${code(ctx.sha256 || "?", 80)}).`, ...alsoLines(finding));
   } else if (known) {
     out.push(
       `The release run ${ctx.runUrl} found ${TIER_TITLES[finding.tier] ?? finding.tier} ${code(testPath(finding), 200)} > ${code(finding.name, NAME_MAX)} ${finding.kind === "flaky" ? "flaky" : "red"} on OpenClaw ${versionsText(finding)}. The regression ledger names this test for this issue, so the release run links it here instead of opening another issue. While it is red, a release needs it fixed, or (live tier only) the owner's explicit "release despite red".`,
@@ -336,12 +348,18 @@ function commentBody(finding, ctx, mode, known, stopped = "") {
 const labelNames = (row) => new Set((Array.isArray(row?.labels) ? row.labels : []).map((label) => (typeof label === "string" ? label : label?.name)));
 const OWNER_STOPS = Object.freeze(["status:blocked", "status:declined"]);
 
-/** Why the owner stopped one of this script's issues ("" when not): a stopping status, or a release issue without `source:regression`. */
+/** The statuses of an issue on the owner's approved path (approved, then built): it is fixable without `source:regression`. */
+const APPROVED_PATH = Object.freeze(["status:approved", "status:in-progress", "status:in-review"]);
+
+/**
+ * Why the owner stopped one of this script's issues ("" when not): a stopping status, or a release issue without
+ * `source:regression` that is not on the approved path (the owner approved it since: the normal path builds it).
+ */
 export function ownerStopped(row, mode) {
   const names = labelNames(row);
   const status = OWNER_STOPS.find((name) => names.has(name));
   if (status) return status;
-  if (mode === "release" && !names.has("source:regression")) return "no source:regression";
+  if (mode === "release" && !names.has("source:regression") && !APPROVED_PATH.some((name) => names.has(name))) return "no source:regression";
   return "";
 }
 
@@ -538,10 +556,13 @@ const issueOf = (round, key) => itemsOf(round).find((item) => item.key === key)?
 
 /**
  * Scenarios red in one of two rounds on the same code and not red in the other, where the other ran that tier to the end
- * (no infra red in it, and its gate decided): flakes, each `{finding, red, green}` with the round it was red and green in.
+ * (no infra red in it, and its gate decided; neither is a forced round): flakes, each `{finding, red, green}` with the round
+ * it was red and green in.
  */
 function crossFlakes(a, b) {
   if (!a.findings || !b.findings || !a.gate || !b.gate) return [];
+  // A forced round is no green: its reds are folded into the forced finding, so a real red there would look "green".
+  if (a.findings.forced === true || b.findings.forced === true) return [];
   if (infraTiers(a).has("unit") || infraTiers(b).has("unit")) return [];
   const out = [];
   for (const [one, other] of [
@@ -556,15 +577,23 @@ function crossFlakes(a, b) {
 
 const flakeName = (f) => `${TIER_TITLES[f.tier] ?? f.tier} ${code(f.name, 120)}`;
 
+/** The publish job's conclusion from run.json `jobs` (`gh run view --json ...,jobs`), or "" when run.json names none. */
+function publishConclusion(round) {
+  const jobs = Array.isArray(round.run?.jobs) ? round.run.jobs : [];
+  const job = jobs.find((entry) => String(entry?.name ?? "") === "publish");
+  if (!job) return "";
+  return String(job.conclusion || job.status || "unknown");
+}
+
 /** What the real release published, from its gate file and run link: the version, the tag, the release and npm links. */
-function publishedText(round) {
+function publishedText(round, what) {
   const tag = flat(round.gate?.tag ?? "", 80);
   const version = flat(round.gate?.version ?? "", 80);
   const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/\d+/.exec(String(round.run?.url ?? ""))?.[1] ?? "";
   const links = [];
   if (repo && tag) links.push(`https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`);
   if (/^[0-9A-Za-z.+-]+$/.test(version)) links.push(`https://www.npmjs.com/package/${PACKAGE}/v/${version}`);
-  return `the real release's gate passed in ${where(round)}, so it published ${PACKAGE} ${version || "?"} (tag ${tag || "?"})${links.length > 0 ? `: ${links.join(", ")}` : ""}; confirm that the publish job succeeded before reporting it`;
+  return `the real release's gate passed in ${where(round)}, so ${what}: ${PACKAGE} ${version || "?"} (tag ${tag || "?"})${links.length > 0 ? `, ${links.join(", ")}` : ""}`;
 }
 
 /**
@@ -596,16 +625,21 @@ export function nextStep(rounds, { mainSha = "", sameCode = (a, b) => a === b, m
   const markHint = cross.length > 0 ? "; mark the flakes' issues first: node scripts/release-loop.mjs mark-flaky --decision <decision.json>" : "";
   const decision = (action, reason, issues = []) => ({ action, reason, issues, flakes: cross, report: report(rounds, action, reason, issues, cross) });
 
-  if (!latest.gate) return decision("stop", `the gate did not decide in ${url} (no gate.json: the run was cancelled or failed before the gate)`);
-  if (!latest.findings) return decision("stop", `the run ${url} has no findings.json (the issues job did not run, or failed before it wrote it)`);
-  if (latest.issues?.refused) return decision("stop", flat(latest.issues.refused, 500));
-  if (latest.issues?.error) {
-    const filed = [...new Set(itemsOf(latest).map((item) => `#${item.issue}`))];
-    return decision("stop", `the issues job of ${url} failed, so not every finding is filed: ${flat(latest.issues.error, 300)} (filed before the failure: ${filed.join(", ") || "none"})`, fixable(latest));
-  }
+  if (!latest.gate) return decision("stop", `${url} has no gate.json, so next cannot tell whether its gate passed or, for a real release, whether it published: check the run's gate and publish jobs`);
   const flaky = retried.length + cross.length > 0;
+  // What went wrong with the issues job, if anything: on a real round it is reported beside the publish result.
+  const filedBefore = () => [...new Set(itemsOf(latest).map((item) => `#${item.issue}`))].join(", ") || "none";
+  const issuesProblem = !latest.findings
+    ? `the run ${url} has no findings.json (the issues job did not run, or failed before it wrote it)`
+    : latest.issues?.refused
+      ? flat(latest.issues.refused, 500)
+      : latest.issues?.error
+        ? `the issues job of ${url} failed, so not every finding is filed: ${flat(latest.issues.error, 300)} (filed before the failure: ${filedBefore()})`
+        : "";
 
   if (kindOf(latest) === "real") {
+    // First what was published: that never depends on the issues job.
+    const publish = publishConclusion(latest);
     // The real release must have run the code a green dry run of this loop tested (only CHANGELOG.md may differ).
     const lastGreen = rounds
       .slice(0, -1)
@@ -616,17 +650,20 @@ export function nextStep(rounds, { mainSha = "", sameCode = (a, b) => a === b, m
         ? ""
         : `the release ran code the dry run never tested: ${shortSha(headSha)} differs in code from the green dry run on ${shortSha(lastGreen.run?.headSha)}`
       : `the release ran code the dry run never tested: no green dry run of this loop came before it on ${shortSha(headSha)}`;
+    const extras = [];
+    if (flaky) extras.push(isRed(latest) ? `a flake: ${flakeNames} (a flake counts as a bug; it is filed, and the loop stops for the owner)` : `a flake, filed as a bug for the owner: ${flakeNames}`);
+    if (untested) extras.push(untested);
+    if (issuesProblem) extras.push(`and its findings are not all filed: ${issuesProblem}`);
+    const reason = (head) => `${[head, ...extras].join("; ")}${markHint}`;
     if (!isRed(latest)) {
-      const parts = [publishedText(latest)];
-      if (flaky) parts.push(`a flake, filed as a bug for the owner: ${flakeNames}`);
-      if (untested) parts.push(untested);
-      return decision("done", `${parts.join("; ")}${markHint}`, flakeIssues);
+      if (publish === "success") return decision("done", reason(publishedText(latest, "it published")), flakeIssues);
+      if (publish === "") return decision("done", reason(publishedText(latest, "its publish job ran (run.json names no publish job, so next cannot tell whether it succeeded: check it before reporting)")), flakeIssues);
+      return decision("stop", reason(publishedText(latest, `but its publish job ended ${flat(publish, 30)}, so next cannot tell what reached npm, the GitHub release and ClawHub: check that job before reporting`)), flakeIssues);
     }
-    const parts = [`the real release's gate was red in ${url}: nothing was published`];
-    if (flaky) parts.push(`a flake: ${flakeNames} (a flake counts as a bug; it is filed, and the loop stops for the owner)`);
-    if (untested) parts.push(untested);
-    return decision("stop", `${parts.join("; ")}${markHint}`, flaky ? flakeIssues : fixable(latest));
+    return decision("stop", reason(`the real release's gate was red in ${url}: publish runs only on the gate's pass, so nothing was published`), flaky ? flakeIssues : fixable(latest));
   }
+
+  if (issuesProblem) return decision("stop", issuesProblem, latest.issues?.error ? fixable(latest) : []);
 
   if (!isRed(latest) && !flaky) {
     if (mainSha && !sameCode(headSha, mainSha)) {
@@ -775,7 +812,8 @@ async function runFileIssues(argv, env) {
   const o = options(argv, { "--gate": "gate", "--out": "out", "--run-url": "runUrl", "--run-id": "runId", "--forced": "forced", "--ledger": "ledger", "--rehearsal": "rehearsal", "--writer": "writer" });
   if (!o.gate || !o.out) throw new UsageError("file-issues needs --gate <release-gate dir> and --out <issues.json>");
   const rehearsal = boolOption(o.rehearsal, "--rehearsal");
-  const forced = boolOption(o.forced, "--forced");
+  if (o.forced !== undefined && !["none", "true", "false", ...TIER_IDS].includes(o.forced)) throw new UsageError("--forced must be the force_red input (none, gateway, ui, live) or true/false");
+  const forced = o.forced === "true" ? true : TIER_IDS.includes(o.forced) ? o.forced : false;
   const runId = String(o.runId ?? env.GITHUB_RUN_ID ?? "").trim();
   if (!/^\d{1,20}$/.test(runId)) throw new UsageError("--run-id (or GITHUB_RUN_ID) must be a run id");
   const runUrl = flat(o.runUrl ?? "");
@@ -867,7 +905,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (command === "file-issues") process.exitCode = await runFileIssues(rest, process.env);
     else if (command === "next") process.exitCode = runNext(rest);
     else if (command === "mark-flaky") process.exitCode = await runMarkFlaky(rest, process.env);
-    else throw new UsageError("usage: release-loop.mjs file-issues --gate <dir> --out <file> --run-url <url> [--run-id <id>] [--forced true|false] [--ledger <file>] [--rehearsal true|false] [--writer <login>] | next --round <dir>... [--main <sha>] [--out <file>] | mark-flaky --decision <file> [--rehearsal true|false]");
+    else throw new UsageError("usage: release-loop.mjs file-issues --gate <dir> --out <file> --run-url <url> [--run-id <id>] [--forced none|gateway|ui|live|true|false] [--ledger <file>] [--rehearsal true|false] [--writer <login>] | next --round <dir>... [--main <sha>] [--out <file>] | mark-flaky --decision <file> [--rehearsal true|false]");
   } catch (error) {
     console.error(`release-loop: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = error instanceof UsageError ? 2 : 1;

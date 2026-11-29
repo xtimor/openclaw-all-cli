@@ -24,7 +24,7 @@ type Round = { run: { databaseId: number; url: string; headSha: string } | null;
 type Flake = { key: string; tier: string; name: string; issue?: number; redIn: string; greenIn: string };
 type Decision = { action: string; reason: string; issues: number[]; flakes: Flake[]; report: string };
 const loop = (await import(SCRIPT)) as {
-  findingsOf: (input: Record<string, unknown>, verdict?: string, o?: { forced?: boolean }) => Findings;
+  findingsOf: (input: Record<string, unknown>, verdict?: string, o?: { forced?: boolean | string }) => Findings;
   fileIssues: (o: Record<string, unknown>) => Promise<Issues>;
   markFlaky: (o: Record<string, unknown>) => Promise<{ items: { issue: number; key: string; existing?: boolean }[]; error?: string }>;
   nextStep: (rounds: Round[], o?: Record<string, unknown>) => Decision;
@@ -173,11 +173,13 @@ describe("findingsOf: red scenarios by name, everything else infra", () => {
     const byInput = loop.findingsOf(input(reds), "fail", { forced: true });
     expect(byInput.forced).toBe(true);
     expect(byInput.findings).toHaveLength(1);
-    expect(byInput.findings[0]).toMatchObject({ tier: "forced", kind: "forced", tiers: ["gateway"], also: [expect.objectContaining({ tier: "gateway", name: TRACER, kind: "red" })] });
+    // --forced true with no usable forced row: the real red tier is never named as forced.
+    expect(byInput.findings[0]).toMatchObject({ tier: "forced", kind: "forced", tiers: [], versions: [], also: [expect.objectContaining({ tier: "gateway", name: TRACER, kind: "red" })] });
     const forcedUi = row("2026.11.12", ["latest"], "failed", { failed: ["force_red: failed on purpose (workflow_dispatch input)"] });
     const byRow = loop.findingsOf(input({ ...reds, rows: { ...reds.rows, ui: [forcedUi] } }), "fail");
     expect(byRow.findings).toHaveLength(1);
-    expect(byRow.findings[0]).toMatchObject({ kind: "forced", tiers: ["ui", "gateway"], also: [expect.objectContaining({ name: TRACER })] });
+    // Only the tier actually forced; the gateway red is listed apart.
+    expect(byRow.findings[0]).toMatchObject({ kind: "forced", tiers: ["ui"], versions: ["2026.11.12"], also: [expect.objectContaining({ tier: "gateway", name: TRACER, versions: ["2026.10.3", "2026.11.12"] })] });
     // Not forced, and green: no forced finding out of nothing.
     expect(loop.findingsOf(input(), "pass", { forced: true }).findings).toEqual([]);
     expect(loop.findingsOf(input(reds), "fail").forced).toBe(false);
@@ -363,7 +365,7 @@ describe("fileIssues: one issue per scenario, trusted by the run, never twice", 
     expect(gh.created()).toHaveLength(1);
     // Pass 1, item 10: a well-formed comment (no empty test path, no "force_red > force_red").
     expect(issue.comments).toHaveLength(1);
-    expect(issue.comments[0]).toMatch(/^<!-- regression-release run=4002 scenario=[0-9a-f]{16} -->\nRed on purpose again in the release run https:\/\/github\.com\/owner\/repo\/actions\/runs\/4002: the dispatch input `force_red` failed `T2 Gateway` \(tarball `1\.2\.3`, sha256 `a{64}`\)\.$/);
+    expect(issue.comments[0]).toMatch(/^<!-- regression-release run=4002 scenario=[0-9a-f]{16} -->\nRed on purpose again in the release run https:\/\/github\.com\/owner\/repo\/actions\/runs\/4002: the dispatch input `force_red` failed `T2 Gateway` after the tier ran \(tarball `1\.2\.3`, sha256 `a{64}`\)\.$/);
     expect(issue.comments[0]).not.toContain("``");
   });
 
@@ -378,8 +380,32 @@ describe("fileIssues: one issue per scenario, trusted by the run, never twice", 
     expect(issue.labels).not.toContain("source:regression");
     expect(issue.body.split("\n")[0]).toBe("<!-- regression-release run=4101 forced -->");
     expect(regressionRunRef(issue.body)).toBeNull();
-    expect(issue.body).toContain("Also red in this run, not filed");
+    expect(issue.body).toContain("Also red in this run (not filed: ");
     expect(issue.body).toContain(`\`${TRACER}\``);
+  });
+
+  it("a forced issue names only the forced tier, lists the other reds apart, and with no usable forced row names the input, not the red tiers (pass 2, item 2)", async () => {
+    const forcedUi = row("2026.11.12", ["latest"], "failed", { failed: ["force_red: failed on purpose (workflow_dispatch input)"] });
+    const redRows = { ...input().rows, gateway: gatewayRed(), ui: [forcedUi] };
+    const gh = new FakeGitHub();
+    await file(gh, loop.findingsOf(input({ rows: redRows, jobs: { unit: "success", gateway: "failure", ui: "failure", live: "success" } }), "fail", { forced: "ui" }), "4501");
+    const issue = gh.issues[0]!;
+    expect(issue.title).toBe("Release run red on purpose (force_red): T3 Control UI");
+    expect(issue.body).toContain("the dispatch input `force_red` failed `T3 Control UI` after the tier ran");
+    expect(issue.body).not.toMatch(/failed `T2 Gateway`/);
+    const also = issue.body.slice(issue.body.indexOf("Also red in this run (not filed: "));
+    expect(also).toContain(`T2 Gateway \`test/regression/gateway/tracer.regression.test.ts\` > \`${TRACER}\` (red, OpenClaw \`2026.10.3\`, \`2026.11.12\`)`);
+    // The forced tier was cancelled, so its row is unusable: the input is named as forced, the gateway red is not.
+    const unusable = new FakeGitHub();
+    const findings = loop.findingsOf(input({ rows: redRows, jobs: { unit: "success", gateway: "failure", ui: "cancelled", live: "success" } }), "fail", { forced: "ui" });
+    expect(findings.findings[0]).toMatchObject({ kind: "forced", tiers: [], input: "ui" });
+    await file(unusable, findings, "4502");
+    const lone = unusable.issues[0]!;
+    expect(lone.title).toBe("Release run red on purpose (force_red ui): no forced result");
+    expect(lone.body).toContain("the dispatch input `force_red` (`ui`) was set, but no usable result shows the forced failure");
+    expect(lone.body).not.toMatch(/failed `T2 Gateway`/);
+    expect(lone.body).toContain("Also red in this run (not filed: ");
+    expect(lone.labels).toEqual([...loop.FORCED_LABELS]);
   });
 
   it("an API failure: the result keeps the error and every issue opened before it (pass 1, item 1)", async () => {
@@ -413,6 +439,15 @@ describe("fileIssues: one issue per scenario, trusted by the run, never twice", 
       expect(again.items, why).toEqual([expect.objectContaining({ action: "commented", issue: gh.issues[0]!.number, ownerStopped: why })]);
       expect(gh.created(), why).toHaveLength(1);
       expect(gh.issues[0]!.comments[0], why).toContain(`The owner stopped this issue (${why})`);
+    }
+    // Approved by the owner after it lost source:regression (pass 2, item 5): on the normal approved path, so fixable.
+    for (const status of ["status:approved", "status:in-progress", "status:in-review"]) {
+      const approved = new FakeGitHub();
+      await file(approved, redGatewayFindings(), "4311");
+      approved.issues[0]!.labels = ["regression:release", "type:bug", status];
+      const r = await file(approved, redGatewayFindings(), "4312");
+      expect(r.items[0]!.ownerStopped, status).toBeUndefined();
+      expect(loop.nextStep([round("1111", redGatewayFindings(), r)], { mainSha: "1111" }), status).toMatchObject({ action: "fix", issues: [approved.issues[0]!.number] });
     }
     // A rehearsal issue has no labels: only a stopping status counts there.
     const gh = new FakeGitHub("xtimor");
@@ -586,7 +621,7 @@ describe("nextStep: fix, rerun, release, done, or stop", () => {
 
   it("missing pieces stop the loop: no gate, no findings, no issues.json, a red with no issue", async () => {
     const r = round("1111", redGatewayFindings(), null);
-    expect(loop.nextStep([{ ...r, gate: null }]).reason).toContain("the gate did not decide");
+    expect(loop.nextStep([{ ...r, gate: null }]).reason).toContain("has no gate.json, so next cannot tell whether its gate passed or, for a real release, whether it published");
     expect(loop.nextStep([{ ...r, findings: null }]).reason).toContain("has no findings.json");
     expect(loop.nextStep([r]).reason).toContain("wrote no issues.json");
     const empty = { runId: "1", runUrl: RUN_URL("1"), rehearsal: false, items: [], infra: [] };
@@ -619,6 +654,62 @@ describe("nextStep: fix, rerun, release, done, or stop", () => {
     expect(fix.issues).not.toContain(gh.issues[0]!.number);
   });
 
+  it("AC3: two red rounds and a forced third on the same code stop with 3 red rounds, and no flake (pass 2, item 1)", async () => {
+    const gh = new FakeGitHub();
+    const r1 = round("1111", redGatewayFindings(), await filed(gh, redGatewayFindings(), "1"));
+    const r2 = round("1111", redGatewayFindings(), await filed(gh, redGatewayFindings(), "2"));
+    const forcedRow = row("2026.11.12", ["latest"], "failed", { failed: ["force_red: failed on purpose (workflow_dispatch input)"] });
+    // The forced third run: the same real red, folded into the forced finding (so no red scenario of its own).
+    const forced = loop.findingsOf(input({ rows: { ...input().rows, gateway: gatewayRed(), ui: [forcedRow] }, jobs: { unit: "success", gateway: "failure", ui: "failure", live: "success" } }), "fail", { forced: "ui" });
+    const r3 = round("1111", forced, await filed(gh, forced, "3"));
+    const d = loop.nextStep([r1, r2, r3], { mainSha: "1111" });
+    expect(d).toMatchObject({ action: "stop", reason: "3 red rounds: the loop stops after 3", flakes: [] });
+    // A forced round is no green either way round: a red after it is no flake.
+    const r4 = round("1111", redGatewayFindings(), await filed(gh, redGatewayFindings(), "4"));
+    expect(loop.nextStep([r3, r4], { mainSha: "1111" })).toMatchObject({ action: "fix", flakes: [] });
+    // The real reproducible red gets no flake comment: mark-flaky over this decision posts nothing.
+    await loop.markFlaky({ flakes: d.flakes, request: gh.request, repo: gh.repo });
+    expect(gh.issues.find((i) => !i.body.includes(" forced -->"))!.comments.join("\n")).not.toContain("flaky=");
+  });
+
+  it("a real release that published is reported as published, whatever happened to the issues job; a failed publish or a red gate says so (pass 2, item 3)", async () => {
+    const gh = new FakeGitHub();
+    const dry = round("c111", greenFindings(), await filed(gh, greenFindings(), "1"));
+    const greenReal = loop.findingsOf(input({ dryRun: false }), "pass");
+    const real = (over: Partial<Round>, jobs?: { name: string; conclusion: string }[]) => {
+      const r = round("c112", greenReal, { runId: "2", runUrl: RUN_URL("2"), rehearsal: false, items: [], infra: [] }, "real");
+      r.gate = { ...r.gate, tag: "v1.2.3", version: "1.2.3" };
+      if (jobs) (r.run as Record<string, unknown>).jobs = jobs;
+      return { ...r, ...over };
+    };
+    const published = [{ name: "gate", conclusion: "success" }, { name: "publish", conclusion: "success" }];
+    const link = "openclaw-all-cli 1.2.3 (tag v1.2.3), https://github.com/owner/repo/releases/tag/v1.2.3, https://www.npmjs.com/package/openclaw-all-cli/v/1.2.3";
+    const cases: [string, Partial<Round>, string][] = [
+      ["no findings.json", { findings: null }, "has no findings.json"],
+      ["a refused re-run attempt", { issues: { runId: "2", runUrl: RUN_URL("2"), rehearsal: false, items: [], infra: [], refused: "run attempt 2 of x: a re-run files no issues" } }, "a re-run files no issues"],
+      ["an API failure", { issues: { runId: "2", runUrl: RUN_URL("2"), rehearsal: false, items: [], infra: [], error: "GitHub answered 502" } }, "the issues job of"],
+      ["no issues.json", { issues: null }, ""],
+    ];
+    for (const [name, over, problem] of cases) {
+      const d = loop.nextStep([dry, real(over, published)], { sameCode: same });
+      expect(d.action, name).toBe("done");
+      expect(d.reason, name).toContain(`so it published: ${link}`);
+      if (problem) expect(d.reason, name).toContain(`and its findings are not all filed: `);
+      if (problem) expect(d.reason, name).toContain(problem);
+      expect(d.reason, name).not.toContain("nothing was published");
+    }
+    // Publish ended otherwise: stop, and say what next cannot tell.
+    const failed = loop.nextStep([dry, real({}, [{ name: "publish", conclusion: "failure" }])], { sameCode: same });
+    expect(failed.action).toBe("stop");
+    expect(failed.reason).toContain("but its publish job ended failure, so next cannot tell what reached npm, the GitHub release and ClawHub");
+    // No jobs in run.json: next says it cannot tell whether publish succeeded.
+    expect(loop.nextStep([dry, real({})], { sameCode: same }).reason).toContain("next cannot tell whether it succeeded");
+    // A red gate: publish never ran.
+    const red = loop.nextStep([dry, real({ gate: { verdict: "fail", dryRun: false } }, published)], { sameCode: same });
+    expect(red.action).toBe("stop");
+    expect(red.reason).toContain("publish runs only on the gate's pass, so nothing was published");
+  });
+
   it("the issues job failed or refused a re-run attempt: stop with what it filed (pass 1, items 1 and 4)", async () => {
     const r = round("1111", redGatewayFindings(), { runId: "1", runUrl: RUN_URL("1"), rehearsal: false, items: [{ key: "k", action: "opened", issue: 301, kind: "red" }], infra: [], error: "POST /repos/owner/repo/issues: GitHub answered 502" });
     const failed = loop.nextStep([r], { mainSha: "1111" });
@@ -637,7 +728,7 @@ describe("nextStep: fix, rerun, release, done, or stop", () => {
     real.gate = { ...real.gate, tag: "v1.2.3", version: "1.2.3" };
     const d = loop.nextStep([dry, real], { sameCode: same });
     expect(d.action).toBe("done");
-    expect(d.reason).toContain("so it published openclaw-all-cli 1.2.3 (tag v1.2.3): https://github.com/owner/repo/releases/tag/v1.2.3, https://www.npmjs.com/package/openclaw-all-cli/v/1.2.3");
+    expect(d.reason).toContain("so its publish job ran (run.json names no publish job, so next cannot tell whether it succeeded: check it before reporting): openclaw-all-cli 1.2.3 (tag v1.2.3), https://github.com/owner/repo/releases/tag/v1.2.3, https://www.npmjs.com/package/openclaw-all-cli/v/1.2.3");
     expect(d.reason).toContain("a flake, filed as a bug for the owner: T4 live `exec > runs a command`");
     expect(d.reason).not.toContain("nothing was published");
     expect(d.issues).toEqual([gh.issues[0]!.number]);
@@ -828,9 +919,9 @@ describe("the CLI", () => {
     expect(next.stdout).toContain("a re-run files no issues");
   });
 
-  it("file-issues --forced true: the dispatch input makes the whole run one forced issue (pass 1, item 3)", async () => {
+  it("file-issues --forced gateway: the dispatch input makes the whole run one forced issue (pass 1, item 3)", async () => {
     const dir = gateDir("cli-forced", redInput(), "fail");
-    const run = await cli(["file-issues", "--gate", dir, "--out", join(dir, "out", "issues.json"), "--run-url", RUN_URL("82"), "--forced", "true"], env("82"));
+    const run = await cli(["file-issues", "--gate", dir, "--out", join(dir, "out", "issues.json"), "--run-url", RUN_URL("82"), "--forced", "gateway"], env("82"));
     expect(run.status, run.stderr).toBe(0);
     expect(gh.issues).toHaveLength(1);
     expect(gh.issues[0]!.body.split("\n")[0]).toBe("<!-- regression-release run=82 forced -->");
@@ -850,6 +941,8 @@ describe("the CLI", () => {
     expect((await cli(["file-issues", "--gate", empty, ...base])).status).toBe(0);
     expect((await cli(["file-issues", "--gate", red, "--out", join(work, "x.json"), "--run-url", "nope", "--run-id", "1"])).status).toBe(2);
     expect((await cli(["file-issues", "--gate", red, ...base, "--forced", "yes"])).status).toBe(2);
+    // The dispatch input as release.yml passes it: none files the run as it is (here: no token, so exit 1 on its findings).
+    expect((await cli(["file-issues", "--gate", red, ...base, "--forced", "none"])).status).toBe(1);
     expect((await cli(["bogus"])).status).toBe(2);
   });
 
