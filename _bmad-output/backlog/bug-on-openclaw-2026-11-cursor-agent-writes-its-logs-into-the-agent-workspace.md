@@ -59,4 +59,4 @@ Host change. OpenClaw 2026.11 creates a run scratch `<sessionRoot ?? cwd ?? work
 
 ## Notes
 
-- No GitHub issue yet (the owner files it); the ledger entry waits for its number.
+- Issue: #107

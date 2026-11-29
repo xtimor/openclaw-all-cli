@@ -102,10 +102,14 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     return file;
   }
 
+  /** Each Gateway's console log, read by the listing skip. */
+  const gatewayLogs = new Map<TestGateway, string>();
   async function newGateway(env: Record<string, string> = {}): Promise<TestGateway> {
     port += 1;
-    const gateway = await startGateway(port, { env });
+    const logFile = join(root, `gateway-${port}.log`);
+    const gateway = await startGateway(port, { env, logFile });
     gateways.push(gateway);
+    gatewayLogs.set(gateway, logFile);
     return gateway;
   }
 
@@ -253,11 +257,23 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
       await sleep(2_000);
     }
   };
-  /** The remote model catalog OpenClaw 2026.11 reads (`models.catalogRefresh.url`, else its default). */
+  /**
+   * The remote model catalog OpenClaw 2026.11 reads (`models.catalogRefresh.url`, else its default). The command may print
+   * log lines before the value, so the value is the last output line that is a JSON string.
+   */
   const catalogUrl = (): string => {
     const configured = openclaw(["config", "get", "models.catalogRefresh.url", "--json"]);
-    const value = configured.status === 0 ? configured.stdout.trim() : "";
-    return value.startsWith('"') ? (JSON.parse(value) as string) : "https://catalog.openclaw.ai/models/v3/catalog.json";
+    const lines = configured.status === 0 ? configured.stdout.split("\n").map((line) => line.trim()).reverse() : [];
+    for (const line of lines) {
+      if (!line.startsWith('"')) continue;
+      try {
+        const value = (JSON.parse(line) as string).trim();
+        if (value) return value;
+      } catch {
+        // Not the value: keep looking.
+      }
+    }
+    return "https://catalog.openclaw.ai/models/v3/catalog.json";
   };
   /** Why the catalog could not be fetched from here, or `undefined` when it answered. */
   const catalogUnreachable = async (url: string): Promise<string | undefined> => {
@@ -276,9 +292,10 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
    * Why a listing check cannot run here, or `undefined` when it must. OpenClaw 2026.11 and later take their model
    * catalog from catalog.openclaw.ai; where that catalog is unreachable the Gateway runs no provider catalog, lists no
    * cursor-cli model, and starts no model listing at all (checked on 2026.11.11: no `acp` run in a minute of refresh
-   * calls, also with `models.catalogRefresh.enabled: false`; the Gateway logs `remote model catalog refresh failed`). The
-   * check skips only for that cause, verified here by fetching the catalog itself: a Gateway that lists no cursor-cli
-   * model while the catalog answers is a failure. 2026.10.x runs the plugin's catalog and never skips.
+   * calls, also with `models.catalogRefresh.enabled: false`). The check skips only for that cause, as the Gateway itself
+   * reports it: its log line `remote model catalog refresh failed`. The test's own fetch of the catalog is only added
+   * context. A Gateway that lists no cursor-cli model and logs no such failure is a failure. 2026.10.x runs the plugin's
+   * catalog and never skips.
    */
   const listingSkip = async (gateway: TestGateway): Promise<string | undefined> => {
     if (!openclawAtLeast2026_11()) return undefined;
@@ -287,11 +304,19 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
       return !("error" in rows) && rows.cursor.length > 0;
     }, 90_000, 3_000);
     if (listed) return undefined;
+    const logFile = gatewayLogs.get(gateway);
+    const log = logFile && existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
+    // The console log is colored: the codes go before the line is read or quoted.
+    const failed = log
+      .replace(/\x1b\[[0-9;]*m/g, "")
+      .split("\n")
+      .find((line) => line.includes("remote model catalog refresh failed"));
     const url = catalogUrl();
-    const unreachable = await catalogUnreachable(url);
+    const fetched = await catalogUnreachable(url);
+    const context = `the test's own fetch of ${url}: ${fetched ?? "answered"}`;
     const [year, month] = openclawVersion();
-    expect(unreachable, `OpenClaw ${year}.${month} listed no cursor-cli model in 90 s although its catalog ${url} answers`).toBeDefined();
-    return `OpenClaw ${year}.${month} lists no cursor-cli model here: its catalog ${url} is unreachable (${unreachable}), so it starts no model listing`;
+    expect(failed, `OpenClaw ${year}.${month} listed no cursor-cli model in 90 s and its log shows no failed catalog refresh (${context})`).toBeDefined();
+    return `OpenClaw ${year}.${month} lists no cursor-cli model here: the Gateway logged "${failed!.trim().slice(0, 300)}", so it starts no model listing (${context})`;
   };
 
   it("locks the model listing's process in the main agent's home while it runs, and leaves no process or lock (real Cursor)", async (ctx) => {

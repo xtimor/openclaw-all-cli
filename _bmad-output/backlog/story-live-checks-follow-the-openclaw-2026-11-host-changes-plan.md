@@ -10,8 +10,8 @@ route_source: 'auto'
 risk: 'low'
 review: 'quick'
 review_source: 'coordinator'
-lenses_ran: [quick]
-review_loop_iteration: 1
+lenses_ran: [quick, quick]
+review_loop_iteration: 2
 context: []
 warnings: []
 deferred: []
@@ -82,12 +82,15 @@ deferred: []
   - `onBeforeFreshCliSessionRetry` then returns false: `clearCliSessionInStore` comes back empty. So no `cli session recovery retry` runs, and the turn ends in `cli terminal failure` (probe: `retry=false; status=1`). It is host-blocked for the user, as on 2026.10.3 (docs, P15).
 - history-continuity (c) had a test flaw on every version. Deleting the chat dir did not lose the chat for the warm process, and on 2026.10.3 the next turn answered from memory. The test now restarts the Gateway after the delete.
 - Vitest retries rerun the whole `it` with the same `stamp`. success-signal and skills-system-prompt (e) now count their attempts in the session id.
-- Not changed: the Gateway's `cli backend "cursor-cli" is missing modelProvider` warning on 2026.11 (noted in MEMORY).
+- The Gateway's `cli backend "cursor-cli" is missing modelProvider` warning, first left alone here, became bug 37 (#110, its own plan).
+- The listing checks skip on 2026.11 only when no cursor-cli row appears in 90 s and the Gateway's own log has `remote model catalog refresh failed`; the test's fetch of the catalog URL (`models.catalogRefresh.url`, trimmed, the last JSON-string line of `config get`, else the default) is only added to the skip text. No row without that log line fails (review pass 2, item 12).
 - Files:
   - live tests: `test/live/{harness,operations,skills-system-prompt,history-continuity,session-resume,success-signal}.live.test.ts` (`harness.ts` has no `.live.test`);
   - docs and records: `docs/providers/cursor.md`, `MEMORY.md`.
 
 ## Plan Change Log
+
+- 2026-11-29: the acceptance criterion (the six live files green) is not met: history-continuity (c) is red on 2026.11.11 and 2026.10.3, and stays red until OpenClaw fixes the host half of bug 36 (#109). The check stays as it is (not weakened, skipped, or worked around); how to carry it is the owner's decision.
 
 ## Review Triage Log
 
@@ -99,6 +102,11 @@ deferred: []
 - `[low]` `[patch]` (5) (c) leftovers: `await stopped.stop()` moved inside the try, and the shared `chatStore`/`chats()`/`newChatsHolding` helpers used.
 - `[medium]` `[patch]` (6) docs/providers/cursor.md, Models: the 2026.11 retryable UNAVAILABLE at start, and no models (and no plugin listing) without catalog.openclaw.ai.
 - `[medium]` `[patch]` (7) ledger: #107 added. Bug 40's two tests moved from #75 into a new #108 entry. CHANGELOG links added.
+
+### 2026-11-29 — Review pass 2 (quick, triaged by the coordinator; items for this plan)
+- `[medium]` `[patch]` (12) `listingSkip` now rests on the Gateway's own `remote model catalog refresh failed` log line (each Gateway of the file gets a log file); the test's catalog fetch is context only. The configured URL is trimmed and read from the last JSON-string line of `config get`, so a log line before it does not lose it.
+- `[low]` `[patch]` (13) MEMORY and these notes: the listing skip statement and the "not acted on" modelProvider note fixed (now bug 37).
+- (14) ticket files for 34 and 40 now name #107 and #108. Recorded: AC not met while (c) is red (Plan Change Log).
 
 ## Verification
 
@@ -122,8 +130,12 @@ deferred: []
 - Gateway tier: `latest` 24 passed, 4 skipped; 2026.10.3 26 passed, 2 skipped. `npm test`: 2207 passed.
 - `npm run typecheck`, `npm test`: green.
 
+**Results after review pass 2 (2026-11-29), plugin sha256 82cdff69:**
+- Live operations `-t listing`: 2026.11.11 both skipped on the Gateway's own line ("remote model catalog refresh failed; next check in 6 hours ..."); 2026.10.3 both passed.
+- Live history-continuity + session-resume: (c) red on both versions (host half of bug 36), everything else green.
+
 ## Auto Run Result
 
-Status: built
-Blocking condition: none for this story. Its check (c) stays red until OpenClaw fixes its half of bug 36.
-Review: review pass 1 (quick, triaged by the coordinator); all 7 items patched. The owner's review of the batch is next.
+Status: blocked
+Blocking condition: upstream OpenClaw clearCliSessionInStore (bug 36 host half); owner decision pending
+Review: review passes 1 and 2 (quick, triaged by the coordinator); all items patched. The acceptance criterion is not met while history-continuity (c) is red (it needs the upstream fix).

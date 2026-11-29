@@ -51,6 +51,10 @@ Found by the live regression tier (ticket 4.5, 2026-11-28, OpenClaw 2026.10.3, c
 
 ## References
 
-- issue — none (a follow-up of https://github.com/xtimor/openclaw-all-cli/issues/75; the ledger records it under #75)
+- issue — https://github.com/xtimor/openclaw-all-cli/issues/108 (a follow-up of https://github.com/xtimor/openclaw-all-cli/issues/75)
 - live tier — _bmad-output/initiative-openclaw-all-cli/epic-regression-gate/story-live-tier-in-github-actions-with-the-real-cursor-agent-plan.md
 - doc — docs/providers/cursor.md, "OpenClaw tools"
+
+## Notes
+
+- Issue: #108
