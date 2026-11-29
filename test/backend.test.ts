@@ -6,7 +6,7 @@ import { ADAPTERS } from "../src/registry.ts";
 import { CURSOR_PERMISSIONS, cursorAdapter } from "../src/adapters/cursor/index.ts";
 import { createManifest, type CliAdapter } from "../src/core/ports.ts";
 import { FLAG_ROWS } from "../src/core/manifest.ts";
-import { backendIdFor, buildCliBackend, nativeAuthMarkerFor } from "../src/core/backend.ts";
+import { OWN_MODEL_PROVIDER_FROM, backendIdFor, buildCliBackend, nativeAuthMarkerFor } from "../src/core/backend.ts";
 import { HOST_SHELL_ARG } from "../src/core/execute.ts";
 import { createConfigValidator, registerAdapters } from "../src/core/register.ts";
 import provider from "../src/provider-discovery.ts";
@@ -23,13 +23,15 @@ describe("cursor-cli backend", () => {
   const backend = buildCliBackend(cursorAdapter, { settings: {} });
 
   it("names its own provider as the canonical model provider only on a host that keeps that binding out of its runtime aliases (bug 37)", () => {
-    // OpenClaw warns about a CLI backend without one from 2026.10.9 on. Before 2026.11.10 (checked: 2026.10.3, 2026.10.34)
-    // the host lists the binding's runtime as a CLI runtime alias, and its model picker hides that provider's models.
+    // OpenClaw warns about a CLI backend without one from 2026.10.9 on. Before 2026.11.5 (probed: 2026.10.3, 2026.10.34,
+    // 2026.11.1, 2026.11.3, 2026.11.4) the host lists the binding's runtime as a CLI runtime alias, and its model picker
+    // hides that provider's models; 2026.11.5-beta.1 and later do not.
     const on = (hostVersion?: string) => buildCliBackend(cursorAdapter, { settings: {}, ...(hostVersion ? { hostVersion } : {}) });
-    expect(on("2026.11.10").modelProvider).toBe("cursor-cli");
-    expect(on("2026.11.11").modelProvider).toBe("cursor-cli");
-    expect(on("2027.1.0").modelProvider).toBe("cursor-cli");
-    for (const older of ["2026.11.9", "2026.10.34", "2026.10.3", "not-a-version", undefined]) {
+    expect(OWN_MODEL_PROVIDER_FROM).toBe("2026.11.5");
+    for (const newer of ["2026.11.5-beta.1", "2026.11.5", "2026.11.9", "2026.11.11", "2027.1.0"]) {
+      expect(on(newer).modelProvider, newer).toBe("cursor-cli");
+    }
+    for (const older of ["2026.11.4", "2026.11.1", "2026.10.34", "2026.10.3", "not-a-version", undefined]) {
       expect(on(older), String(older)).not.toHaveProperty("modelProvider");
     }
     expect(backend).not.toHaveProperty("modelProvider");
@@ -545,11 +547,17 @@ describe("backend fields by parity row (AD-10)", () => {
       ...Object.keys(backend).filter((key) => key !== "config"),
       ...Object.keys(backend.config).map((key) => `config.${key}`),
     ].sort();
-  const withRows = (rows: Parameters<typeof createManifest>[1]) =>
-    buildCliBackend({ ...cursorAdapter, manifest: createManifest(cursorAdapter.manifest.minVersion, rows) }, { settings: {} });
+  // Built for a host that takes `modelProvider`, so every field the backend can have is listed below.
+  const withRows = (rows: Parameters<typeof createManifest>[1], hostVersion: string | undefined = OWN_MODEL_PROVIDER_FROM) =>
+    buildCliBackend(
+      { ...cursorAdapter, manifest: createManifest(cursorAdapter.manifest.minVersion, rows) },
+      { settings: {}, ...(hostVersion ? { hostVersion } : {}) },
+    );
 
   const STRUCTURAL = [
     "id",
+    // Bug 37: no row's field; set by the host version alone (OWN_MODEL_PROVIDER_FROM and later), see the next test.
+    "modelProvider",
     "nativeToolMode",
     "parseJsonlEvent",
     "prepareExecution",
@@ -565,6 +573,13 @@ describe("backend fields by parity row (AD-10)", () => {
     const backend = withRows({});
     expect(fieldsOf(backend)).toEqual([...STRUCTURAL].sort());
     expect(backend.nativeToolMode).toBe("always-on");
+  });
+
+  it("drops only modelProvider on a host before OWN_MODEL_PROVIDER_FROM or of an unknown version", () => {
+    // "" builds with no host version at all (undefined would take the default).
+    for (const hostVersion of ["2026.11.4", "not-a-version", ""]) {
+      expect(fieldsOf(withRows({}, hostVersion)), String(hostVersion)).toEqual(STRUCTURAL.filter((field) => field !== "modelProvider").sort());
+    }
   });
 
   // The fields each decided row adds. `config.clearEnv` is structural: a safety list, not a row's.
@@ -618,7 +633,7 @@ describe("backend fields by parity row (AD-10)", () => {
   });
 
   it("registers the Cursor backend with the same fields as before this check, except the MCP probe", () => {
-    expect(fieldsOf(buildCliBackend(cursorAdapter, { settings: {} }))).toEqual(
+    expect(fieldsOf(buildCliBackend(cursorAdapter, { settings: {}, hostVersion: OWN_MODEL_PROVIDER_FROM }))).toEqual(
       [
         ...STRUCTURAL,
         "bundleMcp",

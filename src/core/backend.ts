@@ -18,12 +18,14 @@ export function backendIdFor(adapter: CliAdapter): string {
 }
 
 /**
- * The first OpenClaw version checked to keep a CLI backend that names its own id as its model provider out of its
- * CLI-runtime provider list (`listCliRuntimeProviderIds` keeps only bindings whose runtime differs from the provider;
- * 2026.11.10 and 2026.11.11 do). OpenClaw 2026.10.3 and 2026.10.34 list every binding's runtime, so there the field
- * makes the backend id a runtime alias and the configure wizard's model picker hides that provider's models (bug 37, #110).
+ * The first OpenClaw version that keeps a CLI backend naming its own id as its model provider out of its CLI-runtime
+ * provider list (`listCliRuntimeProviderIds` keeps only bindings whose runtime differs from the provider). Probed on
+ * the published hosts: 2026.11.5-beta.1, 2026.11.5, 2026.11.6, 2026.11.9, 2026.11.10, 2026.11.11 do; 2026.10.3,
+ * 2026.10.34, 2026.11.1, 2026.11.3, 2026.11.4 list every binding's runtime, so there the field makes the backend id a
+ * runtime alias and the configure wizard's model picker hides that provider's models (bug 37, #110). A prerelease of
+ * this version counts as this version.
  */
-export const OWN_MODEL_PROVIDER_FROM = "2026.11.10";
+export const OWN_MODEL_PROVIDER_FROM = "2026.11.5";
 
 /** Whether a backend may name its own id as its model provider on this OpenClaw version; false when the version is unknown. */
 export function namesOwnModelProvider(hostVersion: string | undefined): boolean {
@@ -77,7 +79,8 @@ export function buildCliBackend(adapter: CliAdapter, options: BuildBackendOption
     // like this one runs models of many vendors, so no API provider fits). OpenClaw warns about a backend without one
     // from 2026.10.9 on (`plugins inspect --runtime`, `plugins doctor`; on 2026.11 also the Gateway log; #51,
     // openclaw/openclaw#172969) and skips its provider-to-runtime binding. Only on a host that keeps such a self
-    // binding out of its runtime alias list (OWN_MODEL_PROVIDER_FROM): an older one would hide the models (bug 37).
+    // binding out of its runtime alias list (OWN_MODEL_PROVIDER_FROM, 2026.11.5): an older one would hide the models
+    // (bug 37).
     ...(namesOwnModelProvider(options.hostVersion) ? { modelProvider: backendIdFor(adapter) } : {}),
     // P19: the host's live-test defaults, read only by its own tests, never at runtime.
     ...(flags.liveTest

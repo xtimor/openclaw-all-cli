@@ -584,7 +584,7 @@ describe.skipIf(!hostAvailable)("OpenClaw's rate-limit window classification (is
 
 describe.skipIf(!hostAvailable)("OpenClaw's model picker and the backend's model provider (bug 37)", () => {
   // Bug 37 (#110): a backend that names its own id as `modelProvider` is a provider-to-runtime binding `cursor-cli:cursor-cli`.
-  // A host before 2026.11.10 lists that runtime as a CLI runtime alias, and its model picker (configure wizard) then hides
+  // A host before 2026.11.5 lists that runtime as a CLI runtime alias, and its model picker (configure wizard) then hides
   // the `cursor-cli` models; the backend the plugin registers on this host's version must leave them visible.
   it("leaves the cursor-cli models visible in the host's model picker with the backend built for this host's version (bug 37)", async () => {
     const hostVersion = (JSON.parse(readFileSync(join(HOST_DIST, "..", "package.json"), "utf8")) as { version: string }).version;
@@ -595,7 +595,7 @@ describe.skipIf(!hostAvailable)("OpenClaw's model picker and the backend's model
     registry.cliBackends.push(entry);
     try {
       expect(createPicker()("cursor-cli"), `OpenClaw ${hostVersion}, modelProvider ${String((forVersion as Json).modelProvider)}`).toBe(true);
-      // The probe the check stands on: the same host with the field set hides the models (before 2026.11.10).
+      // The probe the check stands on: the same host with the field set hides the models (before 2026.11.5).
       const named = { backend: { ...forVersion, modelProvider: "cursor-cli" }, pluginId: "openclaw-all-cli" };
       registry.cliBackends.splice(registry.cliBackends.indexOf(entry), 1, named);
       const hides = !createPicker()("cursor-cli");

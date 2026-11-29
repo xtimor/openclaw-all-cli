@@ -78,7 +78,7 @@ describeRegression("Gateway scenarios: the cursor-cli backend registration", () 
   // Bug 37 (#110; #51, openclaw/openclaw#172969): OpenClaw warns `cli backend "cursor-cli" is missing modelProvider;
   // provider-to-runtime binding will be skipped` for a CLI backend that names no canonical model provider: from 2026.10.9
   // on in `plugins inspect --runtime` (and `plugins doctor`), on 2026.11 also in the Gateway log. 2026.10.3 never warns.
-  // The backend names its own provider (`cursor-cli/<model>`) on OpenClaw 2026.11.10 and later, where the host keeps that
+  // The backend names its own provider (`cursor-cli/<model>`) on OpenClaw 2026.11.5 and later, where the host keeps that
   // self binding out of its runtime alias list (before, it hid the models from the model picker: test/host-contract.test.ts).
   // On 2026.11.11 the old build is red here; on 2026.10.3 the scenario is green before and after.
   it(
