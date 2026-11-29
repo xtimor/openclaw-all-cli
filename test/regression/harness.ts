@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
@@ -449,14 +450,29 @@ export async function startRegressionGateway(
  * already answer. On OpenClaw 2026.11.11 that lasts about 5 s after `health` answers, about as long as the empty-catalog
  * wait, so a loaded machine could send the first turn inside it. An answer without that name (ready, another failing check,
  * no such route) ends the wait; still pending after `timeoutMs` throws.
+ *
+ * The request goes through `node:http` on a connection of its own (`agent: false`), never `fetch`: `fetch` and the global
+ * `WebSocket` share undici's connection pool, and after a `fetch` here a later `authLogin` socket failed at once ("could
+ * not reach the Gateway", every run of auth-setup on 2026.10.3).
  */
 async function waitStartupSidecars(port: number, timeoutMs: number): Promise<void> {
+  const readyz = () =>
+    new Promise<string>((resolve, reject) => {
+      const request = httpGet({ host: "127.0.0.1", port, path: "/readyz", agent: false, timeout: 5_000 }, (response) => {
+        let text = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => (text += chunk));
+        response.on("end", () => resolve(text));
+        response.on("error", reject);
+      });
+      request.on("timeout", () => request.destroy(new Error("timeout")));
+      request.on("error", reject);
+    });
   const started = Date.now();
   let last = "";
   while (Date.now() - started < timeoutMs) {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/readyz`, { signal: AbortSignal.timeout(5_000) });
-      last = await response.text();
+      last = await readyz();
       const body: unknown = JSON.parse(last);
       const failing = (body as { failing?: unknown }).failing;
       if (!Array.isArray(failing) || !failing.includes("startup-sidecars")) return;
