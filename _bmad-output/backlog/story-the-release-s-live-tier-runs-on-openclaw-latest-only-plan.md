@@ -3,7 +3,7 @@ title: "The release's live tier runs on OpenClaw latest only"
 type: 'chore'
 ticket: '42'
 created: '2026-11-29'
-status: 'in-review'
+status: done
 baseline_revision: '593a8ab751e9b322474af3ca856949219d6c6041'
 route: 'oneshot'
 route_source: 'auto'
@@ -53,3 +53,11 @@ Oneshot: a two-value workflow change, one test expectation, and doc lines (well 
 - `npm run typecheck` -- expected: no errors
 - `npm test` -- expected: green, `test/release-workflow.test.ts` included
 - `grep -rn 'min latest' .github/workflows/release.yml` -- expected: no live line names `min`
+
+## Review Triage Log
+
+- 2026-11-29, quick review pass 1 (one context-free reviewer): 1 finding. `MEMORY.md` line 13 still said the known red is "on both versions" in the release gate entry. [patch] reworded to "on every OpenClaw version", with the upstream issue openclaw/openclaw#208264. No other findings.
+
+## Auto Run Result
+
+- Status: done (2026-11-29). Review: quick pass 1, one finding patched. `npm test` and typecheck green.
