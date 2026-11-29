@@ -113,7 +113,7 @@ deferred:
 
 **Dead options dropped:** `chatSend`'s `{timeoutMs, settleMs}` and `authLogin`'s `timeoutMs` (no caller passed them; the values stay 180 s / 2 s and 120 s); `gatewayAgentTurn`'s positional `timeoutMs` (only multi-agent passed `undefined` to reach `agent`; now `{agent}`); `scripts/release-gate.mjs` no longer exports `runDecide`/`runCheck` (imported nowhere; the CLI entry calls them).
 
-**Waits:** `startRegressionGateway`'s `emptyMs` default is 5 s where the catalog does not run offline (2026.11.x: the list stays empty however long the wait) and 30 s where it does (2026.10.x, unchanged). managed-cli keeps its explicit 5 s. No other wait was changed: the 2 s `readProviderCard` settle, the 3 s card reloads and the 700 ms dialog waits are polls that end early or wait for a page that has no signal to poll for.
+**Waits:** `startRegressionGateway`'s `emptyMs` default is 5 s where the catalog does not run offline (2026.11.x: the list stays empty however long the wait) and 30 s where it does (2026.10.x, unchanged); the start then also waits until `/readyz` no longer names `startup-sidecars` (the window the 30 s wait had hidden; Plan Change Log). managed-cli keeps its explicit 5 s. No other wait was changed: the 2 s `readProviderCard` settle, the 3 s card reloads and the 700 ms dialog waits are polls that end early or wait for a page that has no signal to poll for.
 
 **Kept as they are, with reason:** lost-chat (a profile, then a second Gateway on the same port), multi-agent (`isolatedState` before anything else), auth-setup and provider-card (a list of shims, logout and restore in afterAll), managed-cli (a Gateway per case), key-actions (no default model, `waitForCatalog: false`) and context-tile (starts nothing on 2026.11.x) keep their own beforeAll/afterAll and use the small helpers. The output formats that cut (update-path's last 4,000 characters, backend-registration's `plugins inspect`, managed-cli's turn evidence) stay local. context-usage's and context-tile's `expectBoundedAndRising` check different things (the row's reading vs the tile's limit and reading) and stay apart. Fake-agent hooks: every `FAKE_CURSOR_*` knob the epic added has a user (`FAKE_CURSOR_WORKER_LIFETIME_MS` predates the epic). Live tier helpers (`test/live/`, `scripts/live-tokens.mjs`): live code, not changed (Boundaries).
 
@@ -126,7 +126,7 @@ deferred:
 | Tier | Before (bf2ea7f) | After |
 |------|------------------|-------|
 | gateway, 2026.10.3 | 643.6 s | 679.9 s (noise: the waits there are the catalog's load, which the scenarios need before the first turn) |
-| gateway, 2026.11.11 | 1008.4 s (13 starts each waited 30 s on an empty list) | 690.0 s |
+| gateway, 2026.11.11 | 1008.4 s (13 starts each waited 30 s on an empty list) | 690.0 s (591.1 s on fdbb22d, with the startup wait, under a parallel ui run) |
 | ui, 2026.10.3 | 232.0 s | 247.0 s (noise) |
 | ui, 2026.11.11 | 158.1 s | 139.6 s |
 
@@ -137,6 +137,8 @@ On 2026.10.3 the time is in the scenarios themselves (auth-setup about 95 s, man
 ## Plan Change Log
 
 - After ff3a36d: `useRegressionGateway`'s `config` and `gateway` options removed (no caller passed them: the same dead-option rule as the rest of this sweep).
+- After ff3a36d (found in mutation run r7): #13 failed with `chat.send unavailable during gateway startup` (`startup-sidecars`). A probe (3 Gateway starts on 2026.11.11, `/readyz` and `/startupz` every 250 ms) showed the sidecars pending for 4.5-5.5 s after `health` answers, and a `chat.send` accepted as soon as `/readyz` stopped naming them. The old 30 s empty-catalog wait had hidden that window; the new 5 s one barely covers it. `startRegressionGateway` now also waits until `/readyz` no longer lists `startup-sidecars` (both versions serve the route; no route or another failing check ends the wait), after the catalog wait and with `waitForCatalog: false`. The tiers were run again on the result (Verification).
+- 31b5db7's tier run: gateway 2026.10.3 failed PR #96 ("The login client could not reach the Gateway", right after #39). auth-setup alone: red 3 of 3 on 31b5db7, green on ff3a36d, so the new wait caused it. It read `/readyz` with `fetch`, which shares undici's connection pool with the global `WebSocket` that `authLogin` opens. fdbb22d reads `/readyz` through `node:http` on a connection of its own (`agent: false`); auth-setup alone is green on it, and the four tiers were run again on it.
 
 ## Review Triage Log
 
@@ -151,12 +153,12 @@ Step 4 review (quick, pinned by the coordinator): no review lens was launched in
 - shellcheck emulation of actionlint over `.github/workflows/*.yml` -- expected: 0 findings
 
 **Results:**
-- `npm run typecheck`: green. `npm test`: NPM_TEST_RESULT.
-- Tiers (this branch, ff3a36d; the later option removal is type-only): gateway 2026.10.3 26 passed / 2 skipped, gateway 2026.11.11 24 passed / 4 skipped, ui 2026.10.3 8 passed, ui 2026.11.11 5 passed / 3 skipped; the same counts and skips as bf2ea7f (the stated version skips: #80 old path and #102 `workspaceOnly` on 2026.10.x; on 2026.11.x, where the catalog stays empty offline, #12/#46, PR #96 and the two #98 cases, and in the UI tier tile #40/#97 and Test connection).
+- `npm run typecheck`: green. `npm test`: green (78 files passed, 35 skipped; 2294 tests passed, 115 skipped).
+- Tiers on ff3a36d (the timings above, one tier at a time), then on fdbb22d (the startup wait; two tiers at a time, gateway 2026.10.3 676 s, gateway 2026.11.11 591 s, ui 245 s and 157 s), each run green: gateway 2026.10.3 26 passed / 2 skipped, gateway 2026.11.11 24 passed / 4 skipped, ui 2026.10.3 8 passed, ui 2026.11.11 5 passed / 3 skipped; the same counts and skips as bf2ea7f (the stated version skips: #80 old path and #102 `workspaceOnly` on 2026.10.x; on 2026.11.x, where the catalog stays empty offline, #12/#46, PR #96 and the two #98 cases, and in the UI tier tile #40/#97 and Test connection).
 - Path order seen in every tier log (auth-setup first in the Gateway tier).
 - shellcheck emulation: 0 findings over every workflow `run:` block; `scripts/regression.sh` clean of SC2015.
 
-**Mutations** (scratch copy of ff3a36d per run, fixes reverted with the smallest edit the earlier plans recorded, only the named files run; several mutations per run where they touch different scenarios):
+**Mutations** (scratch copy of ff3a36d per run; the later commits change only the Gateway start's waits, fixes reverted with the smallest edit the earlier plans recorded, only the named files run; several mutations per run where they touch different scenarios):
 
 | Run | OpenClaw | Reverted | Red (target) | Red as a side effect | Green (not this run's target) |
 |-----|----------|----------|--------------|----------------------|-------------------------------|
@@ -166,8 +168,8 @@ Step 4 review (quick, pinned by the coordinator): no review lens was launched in
 | r4 | 2026.10.3 | #97, #105 (bug 31), #39, #98 degraded status | #97, both #105 cases, #39, #98 degraded status | PR #96 (no key saved) | #12/#46, #40, #98 refused key |
 | r5 | 2026.10.3 | #98 key check, PR #96 | #98 refused key, PR #96 | - | #39, #98 degraded status |
 | r6 | 2026.11.11 | bug 34 | bug 34 | - | - |
-| r7 | 2026.11.11 | #102 (`hostWrites`) | R7_RESULT | | |
-| r8 | 2026.11.11 | bug 37 (no `modelProvider`) | R8_RESULT | | |
+| r7 | 2026.11.11 | #102 (`hostWrites`) | both #102 cases with a write tool (`mode:ask`), the `workspaceOnly` one included | #13: refused as sent during Gateway startup (not the mutation: the race fixed below) | #76, #102 without a write tool, #99 |
+| r8 | 2026.11.11 | bug 37 (no `modelProvider`) | bug 37 (`cli backend "cursor-cli" is missing modelProvider`) | - | #14 |
 | u1 | 2026.10.3 | #36 (`groupLabel`), #40 | #36, tile #40 | #35/#45, #39, #98 (they open the choice by its group label) | tile #97 |
 | u2 | 2026.10.3 | #35 (`files`), #97, #39 | #35/#45 (no icon drawn), tile #97, #39 | key-actions Test connection and Remove key (no key saved) | tile #40, #36, #98 |
 | u3 | 2026.10.3 | #45 (manifest icon), #98 key check, PR #96 | #35/#45 (manifest icon never asked), #98, Test connection | - | #36, #39, Remove key |
