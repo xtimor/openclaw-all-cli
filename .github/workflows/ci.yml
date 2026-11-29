@@ -53,8 +53,10 @@ jobs:
 
   # actionlint on every workflow (ticket 4.7): the job graphs, `needs` and outputs, expressions, reusable-workflow inputs
   # and outputs, and permissions, which GitHub otherwise checks only when a workflow runs (release.yml runs only on a
-  # release). The official image at an exact version; no secret, no write. Its shellcheck and pyflakes passes are off:
-  # this job proves the workflow structure, and the `run:` scripts are checked by their own tests.
+  # release). The official image pinned by digest (1.7.9); no secret, no write. Its shellcheck and pyflakes passes are
+  # off, so this job proves the workflow structure only: the inline bash of the `run:` blocks (regression.yml,
+  # release.yml and the others) is not linted by anything yet (epic-regression-gate ticket 4.10: enable shellcheck on
+  # workflow run blocks).
   actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -65,7 +67,7 @@ jobs:
         with:
           persist-credentials: false
       - name: actionlint
-        uses: docker://rhysd/actionlint:1.7.9
+        uses: docker://rhysd/actionlint@sha256:a0383f60d92601e2694e24b24d37df7b6a40bed7cedbc447611c50009bf02d94 # 1.7.9
         with:
           args: -color -shellcheck= -pyflakes=
 

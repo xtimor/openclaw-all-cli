@@ -176,10 +176,11 @@ describe("release.yml: nothing publishes while a tier is red", () => {
 });
 
 describe("ci.yml: actionlint proves the workflows on every pull request", () => {
-  it("runs the official actionlint image at an exact version, read-only", () => {
+  it("runs the official actionlint image pinned by digest, read-only", () => {
     const ci = jobsOf(read(".github/workflows/ci.yml")).get("actionlint");
     expect(ci).toBeDefined();
-    expect(ci).toMatch(/uses: docker:\/\/rhysd\/actionlint:\d+\.\d+\.\d+\n/);
+    // By digest, like every action is pinned by full sha; the comment names the version.
+    expect(ci).toMatch(/uses: docker:\/\/rhysd\/actionlint@sha256:[0-9a-f]{64} # \d+\.\d+\.\d+\n/);
     expect(ci).toMatch(/permissions:\n\s+contents: read\n/);
     expect(ci).not.toMatch(/secrets\./);
   });

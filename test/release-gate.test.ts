@@ -212,13 +212,21 @@ describe("release gate: decide", () => {
   });
 
   // The live tier did not test the tarball: red with no override, the same as T1 to T3, whatever the owner's reason.
+  // What regression.yml's `summary` job emits for a version whose job wrote no result file: one row per resolved
+  // version, `{version, result: "no result", failed: [], requests}` (no sha256, no tests).
+  const noResultRows = (): Row[] => [
+    { version: "2026.10.3", result: "no result", failed: [], requests: ["min"] },
+    { version: "2026.11.11", result: "no result", failed: [], requests: ["latest"] },
+  ];
   const untested: Array<[string, Record<string, string>, Row[], string]> = [
-    // The key check fails before any install: no result file at all.
-    ["no CURSOR_API_KEY (the call failed, no result)", { ...SUCCESS, live: "failure" }, [], "no live result"],
-    // live-ref fails on a ref that is not main or a tag; the live job never starts.
-    ["the live-ref refusal (the call failed, no result)", { ...SUCCESS, live: "failure" }, [], "T4 live, no override: no live result"],
-    // The environment's deployment branches refuse the job: nothing ran.
-    ["an environment refusal (no result)", { ...SUCCESS, live: "failure" }, [], "no live result"],
+    // The key check fails before any install and before the result is written; the summary job still emits a row per version.
+    ["no CURSOR_API_KEY (no result file, summary rows 'no result')", { ...SUCCESS, live: "failure" }, noResultRows(), "OpenClaw 2026.10.3: the result is no result, not a test failure"],
+    // live-ref fails on a ref that is not main or a tag; the live job never starts, the summary job emits 'no result' rows.
+    ["the live-ref refusal (summary rows 'no result')", { ...SUCCESS, live: "failure" }, noResultRows(), "T4 live, no override: OpenClaw 2026.11.11: not a result for the release tarball"],
+    // The environment's deployment branches refuse the job: it never runs, the same rows.
+    ["an environment refusal (summary rows 'no result')", { ...SUCCESS, live: "failure" }, noResultRows(), "OpenClaw 2026.11.11: the result is no result, not a test failure"],
+    // A truly missing result: no `results` output (the summary job did not run) and no result artifact.
+    ["no results output and no artifact", { ...SUCCESS, live: "failure" }, [], "T4 live, no override: no live result"],
     ["a skipped live call", { ...SUCCESS, live: "skipped" }, [], "the live jobs ended skipped, not failed after running"],
     ["a cancelled live call with a red result", { ...SUCCESS, live: "cancelled" }, [liveRow("2026.10.3", ["min"], true), liveRow("2026.11.11", ["latest"], true)], "the live jobs ended cancelled"],
     // The tier stopped before its tests (an install failed): regression.yml writes result "error".
@@ -298,6 +306,34 @@ describe("release gate: decide", () => {
     expect(o.verdict).toBe("fail");
     expect(o.summary).toContain("`mcp-proxy.live.test.ts (failed outside its tests)`");
     expect(o.summary).toContain("mcp-proxy.live.test.ts failed outside its tests (an import or a hook)");
+  });
+
+  it("a beforeAll error in a file that also has a failed test: red with no override, named without its message", () => {
+    // As scripts/regression-result.mjs writes it: the tries reporter's fileErrors entry marks the file failed (already
+    // failed by its test) and adds `<file>: <message>` to `failed`.
+    const rows = liveRed();
+    rows.live[0] = liveRow("2026.10.3", ["min"], true, {
+      failed: [
+        `history-continuity.live.test.ts > ${HISTORY_C}: expected log to contain reason=session_expired`,
+        "history-continuity.live.test.ts: beforeAll failed: Gateway did not start on port 37151",
+      ],
+    });
+    const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows, reason: REASON }));
+    expect(d.verdict).toBe("fail");
+    expect(d.overridden).toBe(false);
+    expect(d.notes).toBe("");
+    expect(d.summary).toContain("`history-continuity.live.test.ts (failed outside its tests)`");
+    expect(d.summary).toContain("T4 live, no override: OpenClaw 2026.10.3: history-continuity.live.test.ts failed outside its tests");
+    expect(d.summary).not.toContain("Gateway did not start");
+    expect(d.summary).not.toContain("session_expired");
+    // Without a reason: red, and no hint to override.
+    expect(gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows })).summary).not.toContain("The owner may release despite red");
+  });
+
+  it("a turn cap or force_red entry in `failed` is not read as a file error", () => {
+    const rows = greenRows();
+    rows.live = rows.live.map((r) => ({ ...r, result: "failed", failed: ["force_red: failed on purpose (workflow_dispatch input)"] }));
+    expect(gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows, reason: REASON })).verdict).toBe("pass");
   });
 
   it("the reason is one line with no HTML comment and at most 500 characters; names are flattened", () => {

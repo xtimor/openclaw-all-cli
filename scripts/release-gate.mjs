@@ -92,17 +92,34 @@ export function tierRows(output, dir) {
   return rows;
 }
 
-/** The red live tests of one result, by name only (file > test), for the release notes. */
+/** A `failed` entry of a file-level error (`<file>: <message>`, scripts/regression-result.mjs); a test's is `<file> > <name>…`. */
+const FILE_ERROR = /^([^\s>:]+\.[cm]?[jt]sx?): /;
+
+/**
+ * The test files of a live result that failed outside their tests (a module error, a describe's `beforeAll`), by name:
+ * the result writer merges the tries reporter's `fileErrors` into `files` as `failed` and adds a `<file>: <message>`
+ * entry to `failed`, so a file error counts even when the same file also has a failed test.
+ */
+function fileErrorFiles(row) {
+  const tests = Array.isArray(row.tests) ? row.tests : [];
+  const out = new Set();
+  for (const entry of Array.isArray(row.failed) ? row.failed : []) {
+    const match = FILE_ERROR.exec(String(entry));
+    if (match) out.add(flat(match[1], 100));
+  }
+  for (const file of Array.isArray(row.files) ? row.files : []) {
+    if (file?.result === "failed" && !tests.some((test) => test?.state === "failed" && test.file === file.file)) out.add(flat(file.file, 100));
+  }
+  return [...out];
+}
+
+/** The red live tests of one result, by name only (file > test), for the release notes and the gate summary. */
 function liveRedNames(row) {
   const names = [];
   for (const test of Array.isArray(row.tests) ? row.tests : []) {
     if (test?.state === "failed") names.push(`${flat(test.file, 100)} > ${flat(test.name, 200)}`);
   }
-  for (const file of Array.isArray(row.files) ? row.files : []) {
-    if (file?.result === "failed" && !names.some((name) => name.startsWith(`${flat(file.file, 100)} > `))) {
-      names.push(`${flat(file.file, 100)} (failed outside its tests)`);
-    }
-  }
+  for (const file of fileErrorFiles(row)) names.push(`${file} (failed outside its tests)`);
   if (Number(row.refusedTurns) > 0) names.push(`turn cap ${flat(row.turnCap)} reached: ${Number(row.refusedTurns)} turns refused`);
   if (Array.isArray(row.failed) && row.failed.some((entry) => String(entry).startsWith("force_red:"))) {
     names.push("force_red: failed on purpose (dry run input)");
@@ -125,9 +142,8 @@ function namedFailure(row, dryRun) {
   const tests = Array.isArray(row.tests) ? row.tests : [];
   const failedTests = tests.filter((test) => test?.state === "failed");
   if (Number(row.refusedTurns) > 0) return `OpenClaw ${version}: the turn cap refused ${Number(row.refusedTurns)} turns, so not every test ran`;
-  const failedFiles = (Array.isArray(row.files) ? row.files : []).filter((file) => file?.result === "failed");
-  const outside = failedFiles.filter((file) => !failedTests.some((test) => test.file === file.file));
-  if (outside.length > 0) return `OpenClaw ${version}: ${flat(outside[0].file, 100)} failed outside its tests (an import or a hook), so its tests did not run`;
+  const outside = fileErrorFiles(row);
+  if (outside.length > 0) return `OpenClaw ${version}: ${outside[0]} failed outside its tests (an import or a hook), so not all its tests ran`;
   if (failedTests.length > 0) return "";
   const forced = Array.isArray(row.failed) && row.failed.some((entry) => String(entry).startsWith("force_red:"));
   const ran = tests.some((test) => test?.state === "passed");
