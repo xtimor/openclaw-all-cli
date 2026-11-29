@@ -16,15 +16,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(ROOT, "scripts", "release-loop.mjs");
-type Finding = { key: string; tier: string; file: string; name: string; kind: string; versions: string[]; tiers?: string[] };
-type Findings = { sha256: string; version: string; dryRun: boolean; verdict: string; findings: Finding[]; infra: { tier: string; text: string }[] };
-type Item = { key: string; action: string; issue: number; kind: string; existing?: boolean; cameBack?: number[] };
-type Issues = { runId: string; runUrl: string; rehearsal: boolean; items: Item[]; infra: unknown[] };
+type Finding = { key: string; tier: string; file: string; name: string; kind: string; versions: string[]; tiers?: string[]; also?: Finding[] };
+type Findings = { sha256: string; version: string; dryRun: boolean; forced?: boolean; verdict: string; findings: Finding[]; infra: { tier: string; text: string }[] };
+type Item = { key: string; action: string; issue: number; kind: string; existing?: boolean; cameBack?: number[]; ownerStopped?: string };
+type Issues = { runId: string; runUrl: string; rehearsal: boolean; items: Item[]; infra: unknown[]; error?: string; refused?: string };
 type Round = { run: { databaseId: number; url: string; headSha: string } | null; gate: Record<string, unknown> | null; findings: Findings | null; issues: Issues | null; dir?: string };
-type Decision = { action: string; reason: string; issues: number[]; report: string };
+type Flake = { key: string; tier: string; name: string; issue?: number; redIn: string; greenIn: string };
+type Decision = { action: string; reason: string; issues: number[]; flakes: Flake[]; report: string };
 const loop = (await import(SCRIPT)) as {
-  findingsOf: (input: Record<string, unknown>, verdict?: string) => Findings;
+  findingsOf: (input: Record<string, unknown>, verdict?: string, o?: { forced?: boolean }) => Findings;
   fileIssues: (o: Record<string, unknown>) => Promise<Issues>;
+  markFlaky: (o: Record<string, unknown>) => Promise<{ items: { issue: number; key: string; existing?: boolean }[]; error?: string }>;
   nextStep: (rounds: Round[], o?: Record<string, unknown>) => Decision;
   ownIssueRef: (row: unknown, writer?: string) => { mode: string; runId: string; key: string } | null;
   gitSameCode: (a: string, b: string, cwd?: string) => boolean;
@@ -133,6 +135,53 @@ describe("findingsOf: red scenarios by name, everything else infra", () => {
     // A tier the run did not call (no rows) is infra, so the loop stops instead of releasing on half a gate.
     expect(f.infra.map((entry) => entry.tier)).toEqual(["ui", "live"]);
   });
+
+  // Pass 1, item 2: a row that is not this tarball's complete run names no scenario, even with failed tests in it.
+  it.each([
+    ["a row for another tarball", { rows: { ...input().rows, gateway: [...gatewayRed([["2026.10.3", "min"]]).map((r) => ({ ...r, sha256: OTHER })), row("2026.11.12", ["latest"])] }, jobs: { unit: "success", gateway: "failure", ui: "success", live: "success" } }, "gateway", /tested another tarball .* not filed/],
+    [
+      "a live row with refused turns",
+      { rows: { ...input().rows, live: [liveRow("2026.11.12", ["latest"], [{ file: "exec-tool.live.test.ts", name: "exec > runs a command", state: "failed", tries: 1 }, { file: "skills.live.test.ts", name: "skills > a skill", state: "passed", tries: 2 }], { refusedTurns: 4 })] }, jobs: { unit: "success", gateway: "success", ui: "success", live: "failure" } },
+      "live",
+      /turn cap refused 4 turns/,
+    ],
+    ["a cancelled tier with failed tests", { rows: { ...input().rows, gateway: gatewayRed() }, jobs: { unit: "success", gateway: "cancelled", ui: "success", live: "success" } }, "gateway", /the jobs ended cancelled, so its results are not filed/],
+    ["a skipped tier with failed tests", { rows: { ...input().rows, ui: [row("2026.11.12", ["latest"], "failed", { failed: ["provider-card.regression.test.ts > card > shows the key"] })] }, jobs: { unit: "success", gateway: "success", ui: "skipped", live: "success" } }, "ui", /the jobs ended skipped/],
+  ])("infra only, its failed tests not filed: %s", (_name, over, tier, text) => {
+    const f = loop.findingsOf(input(over as Record<string, unknown>), "fail");
+    expect(f.findings, JSON.stringify(f.findings)).toEqual([]);
+    expect(f.infra.some((entry) => entry.tier === tier && text.test(entry.text)), JSON.stringify(f.infra)).toBe(true);
+  });
+
+  it("the same red in this tarball's own row of that tier is still a scenario beside the other tarball's infra", () => {
+    const rows = { ...input().rows, gateway: [...gatewayRed([["2026.10.3", "min"]]).map((r) => ({ ...r, sha256: OTHER })), ...gatewayRed([["2026.11.12", "latest"]])] };
+    const f = loop.findingsOf(input({ rows, jobs: { unit: "success", gateway: "failure", ui: "success", live: "success" } }), "fail");
+    expect(f.findings.map((x) => [x.tier, x.versions])).toEqual([["gateway", ["2026.11.12"]]]);
+    expect(f.infra).toHaveLength(1);
+  });
+
+  // Pass 1, item 9.
+  it("a tier job that failed although every result passed: infra with that cause", () => {
+    const f = loop.findingsOf(input({ jobs: { unit: "success", gateway: "success", ui: "failure", live: "success" } }), "fail");
+    expect(f.findings).toEqual([]);
+    expect(f.infra).toEqual([{ tier: "ui", text: "T3 Control UI: the jobs ended failure although every result passed (a step outside the tests failed)" }]);
+  });
+
+  // Pass 1, item 3.
+  it("a forced run (the dispatch input, or a force_red entry) is one forced finding that lists its other reds, never a scenario", () => {
+    const reds = { rows: { ...input().rows, gateway: gatewayRed() }, jobs: { unit: "success", gateway: "failure", ui: "success", live: "success" } };
+    const byInput = loop.findingsOf(input(reds), "fail", { forced: true });
+    expect(byInput.forced).toBe(true);
+    expect(byInput.findings).toHaveLength(1);
+    expect(byInput.findings[0]).toMatchObject({ tier: "forced", kind: "forced", tiers: ["gateway"], also: [expect.objectContaining({ tier: "gateway", name: TRACER, kind: "red" })] });
+    const forcedUi = row("2026.11.12", ["latest"], "failed", { failed: ["force_red: failed on purpose (workflow_dispatch input)"] });
+    const byRow = loop.findingsOf(input({ ...reds, rows: { ...reds.rows, ui: [forcedUi] } }), "fail");
+    expect(byRow.findings).toHaveLength(1);
+    expect(byRow.findings[0]).toMatchObject({ kind: "forced", tiers: ["ui", "gateway"], also: [expect.objectContaining({ name: TRACER })] });
+    // Not forced, and green: no forced finding out of nothing.
+    expect(loop.findingsOf(input(), "pass", { forced: true }).findings).toEqual([]);
+    expect(loop.findingsOf(input(reds), "fail").forced).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -151,6 +200,8 @@ interface FakeIssue {
 class FakeGitHub {
   issues: FakeIssue[] = [];
   calls: { method: string; path: string; body?: any }[] = [];
+  /** Makes the matching request fail (the n-th POST of a new issue, say), as the API does. */
+  failOn?: (method: string, path: string, index: number) => boolean;
   constructor(public writer = "github-actions[bot]", public repo = "owner/repo") {}
   add(issue: Partial<FakeIssue> & { number: number }) {
     this.issues.push({ state: "open", title: "", body: "", labels: [], author: "someone", comments: [], ...issue });
@@ -160,6 +211,7 @@ class FakeGitHub {
   }
   request = async (method: string, path: string, body?: any): Promise<any> => {
     this.calls.push({ method, path, body });
+    if (this.failOn?.(method, path, this.calls.length - 1)) throw new Error(`${method} ${path}: GitHub answered 502`);
     const url = new URL(path, "http://stub");
     const base = `/repos/${this.repo}/issues`;
     const page = Number(url.searchParams.get("page") ?? "1");
@@ -295,7 +347,7 @@ describe("fileIssues: one issue per scenario, trusted by the run, never twice", 
     expect(gh.issues.at(-1)!.body).toContain("names this test for #11 (`first-reply-latency`, closed): that bug came back");
   });
 
-  it("forced: one issue per run, marked forced (never trusted), no source:regression and no type", async () => {
+  it("forced: one open issue for forced runs, marked forced (never trusted), no source:regression and no type; a later forced run comments on it", async () => {
     const gh = new FakeGitHub();
     const forced = (v: string, r: string) => row(v, [r], "failed", { failed: ["force_red: failed on purpose (workflow_dispatch input)"] });
     const findings = loop.findingsOf(input({ rows: { ...input().rows, gateway: [forced("2026.10.3", "min"), forced("2026.11.12", "latest")] } }), "fail");
@@ -306,6 +358,68 @@ describe("fileIssues: one issue per scenario, trusted by the run, never twice", 
     expect(issue.body.split("\n")[0]).toBe("<!-- regression-release run=4001 forced -->");
     expect(regressionRunRef(issue.body)).toBeNull();
     expect(issue.title).toBe("Release run red on purpose (force_red): T2 Gateway");
+    const again = await file(gh, findings, "4002");
+    expect(again.items).toEqual([expect.objectContaining({ action: "commented", issue: issue.number, kind: "forced" })]);
+    expect(gh.created()).toHaveLength(1);
+    // Pass 1, item 10: a well-formed comment (no empty test path, no "force_red > force_red").
+    expect(issue.comments).toHaveLength(1);
+    expect(issue.comments[0]).toMatch(/^<!-- regression-release run=4002 scenario=[0-9a-f]{16} -->\nRed on purpose again in the release run https:\/\/github\.com\/owner\/repo\/actions\/runs\/4002: the dispatch input `force_red` failed `T2 Gateway` \(tarball `1\.2\.3`, sha256 `a{64}`\)\.$/);
+    expect(issue.comments[0]).not.toContain("``");
+  });
+
+  it("forced by the dispatch input: a real red of that run goes into the forced issue only, never as a trusted issue (pass 1, item 3)", async () => {
+    const gh = new FakeGitHub();
+    const findings = loop.findingsOf(input({ rows: { ...input().rows, gateway: gatewayRed() }, jobs: { unit: "success", gateway: "failure", ui: "success", live: "success" } }), "fail", { forced: true });
+    const result = await file(gh, findings, "4101");
+    expect(gh.created()).toHaveLength(1);
+    const issue = gh.issues[0]!;
+    expect(result.items).toEqual([expect.objectContaining({ action: "opened", kind: "forced", issue: issue.number })]);
+    expect(issue.labels).toEqual([...loop.FORCED_LABELS]);
+    expect(issue.labels).not.toContain("source:regression");
+    expect(issue.body.split("\n")[0]).toBe("<!-- regression-release run=4101 forced -->");
+    expect(regressionRunRef(issue.body)).toBeNull();
+    expect(issue.body).toContain("Also red in this run, not filed");
+    expect(issue.body).toContain(`\`${TRACER}\``);
+  });
+
+  it("an API failure: the result keeps the error and every issue opened before it (pass 1, item 1)", async () => {
+    const gh = new FakeGitHub();
+    const rows = { ...input().rows, gateway: gatewayRed(), ui: [row("2026.11.12", ["latest"], "failed", { failed: ["provider-card.regression.test.ts > card > shows the key"] })] };
+    const findings = loop.findingsOf(input({ rows, jobs: { unit: "success", gateway: "failure", ui: "failure", live: "success" } }), "fail");
+    expect(findings.findings).toHaveLength(2);
+    let posts = 0;
+    gh.failOn = (method, path) => method === "POST" && path === `/repos/${gh.repo}/issues` && ++posts === 2;
+    const result = await file(gh, findings, "4201");
+    expect(result.error).toMatch(/POST \/repos\/owner\/repo\/issues: GitHub answered 502/);
+    expect(result.items).toEqual([expect.objectContaining({ action: "opened", issue: gh.issues[0]!.number, tier: "gateway" })]);
+    // A failure before anything was filed: no item, the error.
+    const down = new FakeGitHub();
+    down.failOn = () => true;
+    const none = await file(down, findings, "4202");
+    expect(none.items).toEqual([]);
+    expect(none.error).toMatch(/GitHub answered 502/);
+  });
+
+  it("an issue the owner stopped (status:blocked, status:declined, or no source:regression any more): commented, marked ownerStopped, never a new issue (pass 1, item 5)", async () => {
+    for (const [labels, why] of [
+      [["regression:release", "source:regression", "type:bug", "status:blocked"], "status:blocked"],
+      [["regression:release", "source:regression", "type:bug", "status:declined"], "status:declined"],
+      [["regression:release", "type:bug", "status:todo"], "no source:regression"],
+    ] as const) {
+      const gh = new FakeGitHub();
+      await file(gh, redGatewayFindings(), "4301");
+      gh.issues[0]!.labels = [...labels];
+      const again = await file(gh, redGatewayFindings(), "4302");
+      expect(again.items, why).toEqual([expect.objectContaining({ action: "commented", issue: gh.issues[0]!.number, ownerStopped: why })]);
+      expect(gh.created(), why).toHaveLength(1);
+      expect(gh.issues[0]!.comments[0], why).toContain(`The owner stopped this issue (${why})`);
+    }
+    // A rehearsal issue has no labels: only a stopping status counts there.
+    const gh = new FakeGitHub("xtimor");
+    await file(gh, redGatewayFindings(), "4401", { rehearsal: true, writer: "xtimor" });
+    expect((await file(gh, redGatewayFindings(), "4402", { rehearsal: true, writer: "xtimor" })).items[0]!.ownerStopped).toBeUndefined();
+    gh.issues[0]!.labels = ["status:blocked"];
+    expect((await file(gh, redGatewayFindings(), "4403", { rehearsal: true, writer: "xtimor" })).items[0]!.ownerStopped).toBe("status:blocked");
   });
 
   it("rehearsal: a [rehearsal] issue with no labels, a marker the issue flow never trusts, and the Claude Code footer", async () => {
@@ -473,7 +587,7 @@ describe("nextStep: fix, rerun, release, done, or stop", () => {
   it("missing pieces stop the loop: no gate, no findings, no issues.json, a red with no issue", async () => {
     const r = round("1111", redGatewayFindings(), null);
     expect(loop.nextStep([{ ...r, gate: null }]).reason).toContain("the gate did not decide");
-    expect(loop.nextStep([{ ...r, findings: null }]).reason).toContain("wrote no findings.json");
+    expect(loop.nextStep([{ ...r, findings: null }]).reason).toContain("has no findings.json");
     expect(loop.nextStep([r]).reason).toContain("wrote no issues.json");
     const empty = { runId: "1", runUrl: RUN_URL("1"), rehearsal: false, items: [], infra: [] };
     expect(loop.nextStep([{ ...r, issues: empty }]).reason).toContain("red scenarios without an issue");
@@ -486,6 +600,92 @@ describe("nextStep: fix, rerun, release, done, or stop", () => {
     const d = loop.nextStep(rounds, { mainSha: "9999" });
     expect(d.action).toBe("stop");
     expect(d.reason).toContain("already ran 6 dry runs");
+  });
+
+  it("only issues the owner stopped are red: stop for the owner, no fix batch over them; one more red beside them is fixed alone (pass 1, item 5)", async () => {
+    const gh = new FakeGitHub();
+    await filed(gh, redGatewayFindings(), "1");
+    gh.issues[0]!.labels = ["regression:release", "source:regression", "type:bug", "status:blocked"];
+    const r2 = round("2222", redGatewayFindings(), await filed(gh, redGatewayFindings(), "2"));
+    const d = loop.nextStep([r2], { mainSha: "2222" });
+    expect(d.action).toBe("stop");
+    expect(d.reason).toContain(`the owner stopped #${gh.issues[0]!.number} (status:blocked), so no fix batch takes it`);
+    expect(d.report).toContain("commented (owner stopped)");
+    const both = loop.findingsOf(input({ rows: { ...input().rows, gateway: gatewayRed(), ui: [row("2026.11.12", ["latest"], "failed", { failed: ["provider-card.regression.test.ts > card > shows the key"] })] }, jobs: { unit: "success", gateway: "failure", ui: "failure", live: "success" } }), "fail");
+    const r3 = round("3333", both, await filed(gh, both, "3"));
+    const fix = loop.nextStep([r3], { mainSha: "3333" });
+    expect(fix.action).toBe("fix");
+    expect(fix.issues).toEqual([gh.issues.at(-1)!.number]);
+    expect(fix.issues).not.toContain(gh.issues[0]!.number);
+  });
+
+  it("the issues job failed or refused a re-run attempt: stop with what it filed (pass 1, items 1 and 4)", async () => {
+    const r = round("1111", redGatewayFindings(), { runId: "1", runUrl: RUN_URL("1"), rehearsal: false, items: [{ key: "k", action: "opened", issue: 301, kind: "red" }], infra: [], error: "POST /repos/owner/repo/issues: GitHub answered 502" });
+    const failed = loop.nextStep([r], { mainSha: "1111" });
+    expect(failed.action).toBe("stop");
+    expect(failed.reason).toContain("failed, so not every finding is filed: POST /repos/owner/repo/issues: GitHub answered 502 (filed before the failure: #301)");
+    const refused = loop.nextStep([{ ...r, issues: { runId: "1", runUrl: RUN_URL("1"), rehearsal: false, items: [], infra: [], refused: "run attempt 2 of x: a re-run files no issues" } }], { mainSha: "1111" });
+    expect(refused).toMatchObject({ action: "stop", reason: "run attempt 2 of x: a re-run files no issues" });
+  });
+
+  it("a real release with a flaky test passed its gate: done, reported as published with the version and links, plus the flake filed as a bug (pass 1, item 6)", async () => {
+    const gh = new FakeGitHub();
+    const dry = round("c111", greenFindings(), await filed(gh, greenFindings(), "1"));
+    const tests = [{ file: "exec-tool.live.test.ts", name: "exec > runs a command", state: "passed", tries: 2 }];
+    const flaky = loop.findingsOf(input({ dryRun: false, rows: { ...input().rows, live: [liveRow("2026.11.12", ["latest"], tests)] } }), "pass");
+    const real = round("c112", flaky, await filed(gh, flaky, "2"), "real");
+    real.gate = { ...real.gate, tag: "v1.2.3", version: "1.2.3" };
+    const d = loop.nextStep([dry, real], { sameCode: same });
+    expect(d.action).toBe("done");
+    expect(d.reason).toContain("so it published openclaw-all-cli 1.2.3 (tag v1.2.3): https://github.com/owner/repo/releases/tag/v1.2.3, https://www.npmjs.com/package/openclaw-all-cli/v/1.2.3");
+    expect(d.reason).toContain("a flake, filed as a bug for the owner: T4 live `exec > runs a command`");
+    expect(d.reason).not.toContain("nothing was published");
+    expect(d.issues).toEqual([gh.issues[0]!.number]);
+    expect(gh.issues[0]!.title).toContain("is flaky");
+    expect(d.report).toContain("## Release loop: released");
+  });
+
+  it("the real release ran other code than the green dry run: reported; the changelog alone is the same code (pass 1, item 8)", async () => {
+    const gh = new FakeGitHub();
+    const dry = round("c111", greenFindings(), await filed(gh, greenFindings(), "1"));
+    const greenReal = loop.findingsOf(input({ dryRun: false }), "pass");
+    const stamped = round("c112", greenReal, await filed(gh, greenReal, "2"), "real");
+    expect(loop.nextStep([dry, stamped], { sameCode: same }).reason).not.toContain("never tested");
+    const moved = round("4444", greenReal, await filed(gh, greenReal, "3"), "real");
+    const d = loop.nextStep([dry, moved], { sameCode: same });
+    expect(d.action).toBe("done");
+    expect(d.reason).toContain("the release ran code the dry run never tested: 4444 differs in code from the green dry run on c111");
+    const redReal = round("4444", redGatewayFindings(), await filed(gh, redGatewayFindings(), "4"), "real");
+    const red = loop.nextStep([dry, redReal], { sameCode: same });
+    expect(red.action).toBe("stop");
+    expect(red.reason).toContain("nothing was published");
+    expect(red.reason).toContain("never tested");
+    // No green dry run before it at all.
+    expect(loop.nextStep([moved], { sameCode: same }).reason).toContain("no green dry run of this loop came before it");
+  });
+
+  it("a scenario red in one round and green in the next on the same code: the earlier round's issue is named as a flake, and mark-flaky marks that issue (pass 1, item 7)", async () => {
+    const gh = new FakeGitHub();
+    const r1 = round("1111", redGatewayFindings(), await filed(gh, redGatewayFindings(), "1"));
+    const r2 = round("1111", greenFindings(), await filed(gh, greenFindings(), "2"));
+    const d = loop.nextStep([r1, r2], { mainSha: "1111" });
+    const issue = gh.issues[0]!;
+    expect(d.action).toBe("stop");
+    expect(d.issues).toEqual([issue.number]);
+    expect(d.flakes).toEqual([expect.objectContaining({ key: r1.findings!.findings[0]!.key, tier: "gateway", name: TRACER, issue: issue.number, redIn: RUN_URL("1"), greenIn: RUN_URL("2") })]);
+    expect(d.reason).toContain("mark-flaky");
+    expect(d.report).toContain(`red in ${RUN_URL("1")}, green in ${RUN_URL("2")}, #${issue.number}`);
+    // The issue itself says it is a flake, once.
+    expect(issue.comments).toEqual([]);
+    for (let i = 0; i < 2; i += 1) await loop.markFlaky({ flakes: d.flakes, request: gh.request, repo: gh.repo });
+    expect(issue.comments).toHaveLength(1);
+    expect(issue.comments[0]).toMatch(new RegExp(`^<!-- regression-release flaky=${d.flakes[0]!.key} -->\\nThis scenario is a \\*\\*flake\\*\\*: T2 Gateway`));
+    expect(issue.comments[0]).toContain(`red in ${RUN_URL("1")} and green in ${RUN_URL("2")} on the same code`);
+    expect(issue.state).toBe("open");
+    // Green then red the other way round: the latest round's issue.
+    const g1 = round("5555", greenFindings(), await filed(gh, greenFindings(), "5"));
+    const r6 = round("5555", redGatewayFindings(), await filed(gh, redGatewayFindings(), "6"));
+    expect(loop.nextStep([g1, r6], { mainSha: "5555" }).flakes[0]).toMatchObject({ issue: issue.number, redIn: RUN_URL(String(roundId)), greenIn: RUN_URL(String(roundId - 1)) });
   });
 });
 
@@ -544,6 +744,14 @@ afterAll(async () => {
 
 const work = mkdtempSync(join(tmpdir(), "release-loop-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
+/** A `release-gate` artifact dir as the gate writes it: gate-input.json (what it decided on) and gate.json. */
+const gateDir = (name: string, gateInput: Record<string, unknown>, verdict: string) => {
+  const dir = join(work, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "gate-input.json"), JSON.stringify(gateInput));
+  writeFileSync(join(dir, "gate.json"), JSON.stringify({ verdict, dryRun: gateInput.dryRun !== false }));
+  return dir;
+};
 const cli = async (args: string[], env: Record<string, string> = {}) => {
   // Async, so the in-process stub server can answer while the script runs.
   return new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
@@ -564,13 +772,10 @@ describe("the CLI", () => {
   it("file-issues: files with the real ledger (#109 linked, a new scenario opened), writes issues.json and the summary", async () => {
     gh.add({ number: 109 });
     const tests = [{ file: "history-continuity.live.test.ts", name: HISTORY_C, state: "failed", tries: 3, message: "Cursor said SECRET" }];
-    const findings = loop.findingsOf(input({ jobs: { unit: "success", gateway: "failure", ui: "success", live: "failure" }, rows: { ...input().rows, gateway: gatewayRed(), live: [liveRow("2026.11.12", ["latest"], tests)] } }), "fail");
-    const dir = join(work, "cli-1");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "findings.json"), JSON.stringify(findings));
+    const dir = gateDir("cli-1", input({ jobs: { unit: "success", gateway: "failure", ui: "success", live: "failure" }, rows: { ...input().rows, gateway: gatewayRed(), live: [liveRow("2026.11.12", ["latest"], tests)] } }), "fail");
     const summary = join(dir, "summary.md");
     writeFileSync(summary, "");
-    const run = await cli(["file-issues", "--findings", join(dir, "findings.json"), "--out", join(dir, "issues", "issues.json"), "--run-url", RUN_URL("77")], {
+    const run = await cli(["file-issues", "--gate", dir, "--out", join(dir, "issues", "issues.json"), "--run-url", RUN_URL("77")], {
       GITHUB_TOKEN: "ghs_STUB",
       GITHUB_REPOSITORY: "owner/repo",
       GITHUB_API_URL: api,
@@ -584,23 +789,82 @@ describe("the CLI", () => {
       ["linked", "red"],
     ]);
     expect(issues.items[1]!.issue).toBe(109);
+    // The findings it filed from are written beside issues.json (the release-issues artifact), for next.
+    expect(JSON.parse(readFileSync(join(dir, "issues", "findings.json"), "utf8")).findings).toHaveLength(2);
     expect(readFileSync(summary, "utf8")).toContain("linked to the known open issue #109");
     expect(JSON.stringify(gh.issues)).not.toContain("SECRET");
     expect(run.stdout + run.stderr).not.toContain("ghs_STUB");
   });
 
-  it("file-issues: findings but no token -> exit 1; nothing to file -> exit 0 with no token; bad arguments -> exit 2", async () => {
-    const dir = join(work, "cli-2");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "red.json"), JSON.stringify(redGatewayFindings()));
-    writeFileSync(join(dir, "green.json"), JSON.stringify(greenFindings()));
-    const base = ["--out", join(dir, "issues.json"), "--run-url", RUN_URL("78"), "--run-id", "78"];
-    expect((await cli(["file-issues", "--findings", join(dir, "red.json"), ...base])).status).toBe(1);
-    const green = await cli(["file-issues", "--findings", join(dir, "green.json"), ...base]);
-    expect(green.status, green.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(join(dir, "issues.json"), "utf8")).items).toEqual([]);
-    expect((await cli(["file-issues", "--findings", join(dir, "red.json"), "--out", join(dir, "x.json"), "--run-url", "nope", "--run-id", "1"])).status).toBe(2);
+  const env = (id: string, extra: Record<string, string> = {}) => ({ GITHUB_TOKEN: "ghs_STUB", GITHUB_REPOSITORY: "owner/repo", GITHUB_API_URL: api, GITHUB_RUN_ID: id, ...extra });
+  const redInput = () => input({ jobs: { unit: "success", gateway: "failure", ui: "failure", live: "success" }, rows: { ...input().rows, gateway: gatewayRed(), ui: [row("2026.11.12", ["latest"], "failed", { failed: ["provider-card.regression.test.ts > card > shows the key"] })] } });
+
+  it("file-issues: an API failure still writes issues.json with the error and the issues opened before it, then exits 1 (pass 1, item 1)", async () => {
+    const dir = gateDir("cli-fail", redInput(), "fail");
+    let posts = 0;
+    gh.failOn = (method, path) => method === "POST" && path === "/repos/owner/repo/issues" && ++posts === 2;
+    const run = await cli(["file-issues", "--gate", dir, "--out", join(dir, "out", "issues.json"), "--run-url", RUN_URL("79")], env("79"));
+    expect(run.status).toBe(1);
+    const issues = JSON.parse(readFileSync(join(dir, "out", "issues.json"), "utf8")) as Issues;
+    expect(issues.error).toMatch(/GitHub answered 404/);
+    expect(issues.items).toEqual([expect.objectContaining({ action: "opened", issue: gh.issues[0]!.number })]);
+    expect(run.stdout).toContain("The GitHub API failed, so not every finding is filed");
+  });
+
+  it("file-issues: a re-run attempt files nothing and says so; next stops on it (pass 1, item 4)", async () => {
+    const dir = gateDir("cli-rerun", redInput(), "fail");
+    const run = await cli(["file-issues", "--gate", dir, "--out", join(dir, "out", "issues.json"), "--run-url", RUN_URL("80")], env("80", { GITHUB_RUN_ATTEMPT: "2" }));
+    expect(run.status, run.stderr).toBe(0);
+    expect(gh.calls).toEqual([]);
+    const issues = JSON.parse(readFileSync(join(dir, "out", "issues.json"), "utf8")) as Issues;
+    expect(issues.items).toEqual([]);
+    expect(issues.refused).toContain("run attempt 2");
+    expect(issues.refused).toContain("dispatch a new dry run instead");
+    const round = join(dir, "out");
+    writeFileSync(join(round, "gate.json"), JSON.stringify({ verdict: "fail", dryRun: true }));
+    writeFileSync(join(round, "run.json"), JSON.stringify({ databaseId: 80, url: RUN_URL("80"), headSha: "1111" }));
+    const next = await cli(["next", "--round", round, "--main", "1111"]);
+    expect(next.stdout).toContain("release loop: stop");
+    expect(next.stdout).toContain("a re-run files no issues");
+  });
+
+  it("file-issues --forced true: the dispatch input makes the whole run one forced issue (pass 1, item 3)", async () => {
+    const dir = gateDir("cli-forced", redInput(), "fail");
+    const run = await cli(["file-issues", "--gate", dir, "--out", join(dir, "out", "issues.json"), "--run-url", RUN_URL("82"), "--forced", "true"], env("82"));
+    expect(run.status, run.stderr).toBe(0);
+    expect(gh.issues).toHaveLength(1);
+    expect(gh.issues[0]!.body.split("\n")[0]).toBe("<!-- regression-release run=82 forced -->");
+    expect(gh.issues[0]!.labels).toEqual([...loop.FORCED_LABELS]);
+  });
+
+  it("file-issues: findings but no token -> exit 1; nothing to file -> exit 0 with no token; no gate files -> exit 0, nothing; bad arguments -> exit 2", async () => {
+    const red = gateDir("cli-2-red", redInput(), "fail");
+    const green = gateDir("cli-2-green", input(), "pass");
+    const base = ["--out", join(work, "cli-2", "issues.json"), "--run-url", RUN_URL("78"), "--run-id", "78"];
+    expect((await cli(["file-issues", "--gate", red, ...base])).status).toBe(1);
+    const ok = await cli(["file-issues", "--gate", green, ...base]);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(join(work, "cli-2", "issues.json"), "utf8")).items).toEqual([]);
+    const empty = join(work, "cli-2-empty");
+    mkdirSync(empty, { recursive: true });
+    expect((await cli(["file-issues", "--gate", empty, ...base])).status).toBe(0);
+    expect((await cli(["file-issues", "--gate", red, "--out", join(work, "x.json"), "--run-url", "nope", "--run-id", "1"])).status).toBe(2);
+    expect((await cli(["file-issues", "--gate", red, ...base, "--forced", "yes"])).status).toBe(2);
     expect((await cli(["bogus"])).status).toBe(2);
+  });
+
+  it("mark-flaky: comments on each flake's issue once, from the decision of next (pass 1, item 7)", async () => {
+    gh.add({ number: 300, author: "github-actions[bot]" });
+    const decision = join(work, "flaky-decision.json");
+    writeFileSync(decision, JSON.stringify({ action: "stop", flakes: [{ key: "0123456789abcdef", tier: "gateway", name: TRACER, issue: 300, redIn: RUN_URL("1"), greenIn: RUN_URL("2") }] }));
+    for (let i = 0; i < 2; i += 1) {
+      const run = await cli(["mark-flaky", "--decision", decision], env("1"));
+      expect(run.status, run.stderr).toBe(0);
+    }
+    expect(gh.issues[0]!.comments).toHaveLength(1);
+    expect(gh.issues[0]!.comments[0]).toContain("<!-- regression-release flaky=0123456789abcdef -->");
+    writeFileSync(decision, JSON.stringify({ action: "release", flakes: [] }));
+    expect((await cli(["mark-flaky", "--decision", decision])).status).toBe(0);
   });
 
   it("next: reads the round dirs, prints the report, writes the decision", async () => {

@@ -215,8 +215,8 @@ function release(env: Record<string, string>, changelog?: string, phases: Phases
   chmodSync(join(root, "scripts", "release.sh"), 0o755);
   copyFileSync(join(ROOT, "scripts", "changelog.mjs"), join(root, "scripts", "changelog.mjs"));
   copyFileSync(join(ROOT, "scripts", "release-gate.mjs"), join(root, "scripts", "release-gate.mjs"));
-  // release-gate.mjs imports the release loop's findings (ticket 4.8).
-  copyFileSync(join(ROOT, "scripts", "release-loop.mjs"), join(root, "scripts", "release-loop.mjs"));
+  // release-gate.mjs reads result rows through regression-rows.mjs (shared with the release loop, which it does not import).
+  copyFileSync(join(ROOT, "scripts", "regression-rows.mjs"), join(root, "scripts", "regression-rows.mjs"));
   if (changelog !== undefined) writeFileSync(join(root, "CHANGELOG.md"), changelog);
   writeFileSync(join(root, "package.json"), ORIGINAL_PACKAGE_JSON);
   const log = join(root, "calls.log");

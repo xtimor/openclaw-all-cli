@@ -54,9 +54,10 @@ async function readTimeline(github, context, issueNumber) {
 }
 
 /**
- * The run a `source:regression` issue names in its first line, for `regressionRunVerdict`: `{run, onMain}`. `run` is null when the
- * body names none or the run cannot be read (untrusted); `onMain` is true when GitHub's compare of its `head_sha` with `main` says
- * `identical` or `ahead` (the commit is `main` or an ancestor of it), false when it says otherwise or cannot be read.
+ * The run a `source:regression` issue names in its first line, for `regressionRunVerdict`: `{run, onMain, firstAttempt}`. `run` is null
+ * when the body names none or the run cannot be read (untrusted); `onMain` is true when GitHub's compare of its `head_sha` with `main`
+ * says `identical` or `ahead` (the commit is `main` or an ancestor of it), false when it says otherwise or cannot be read. For a run
+ * that was re-run (`run_attempt` > 1), `firstAttempt` is its first attempt (whose time window binds), null when it cannot be read.
  */
 async function readRegressionRun(github, context, issue, core) {
   const { owner, repo } = context.repo;
@@ -69,14 +70,24 @@ async function readRegressionRun(github, context, issue, core) {
     core.warning(`issue-flow: #${issue.number} regression run ${ref.runId} not read (untrusted): ${error?.message ?? error}`);
     return { run: null, onMain: false };
   }
+  let firstAttempt;
+  if (Number(run?.run_attempt) > 1) {
+    try {
+      firstAttempt = (await github.rest.actions.getWorkflowRunAttempt({ owner, repo, run_id: Number(ref.runId), attempt_number: 1 })).data;
+    } catch (error) {
+      core.warning(`issue-flow: #${issue.number} regression run ${ref.runId}: its first attempt not read (untrusted): ${error?.message ?? error}`);
+      firstAttempt = null;
+    }
+  }
+  const withFirst = firstAttempt === undefined ? {} : { firstAttempt };
   const sha = typeof run?.head_sha === "string" && /^[0-9a-f]{40}$/i.test(run.head_sha) ? run.head_sha : null;
-  if (sha === null) return { run, onMain: false };
+  if (sha === null) return { run, onMain: false, ...withFirst };
   try {
     const status = (await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${sha}...main`, per_page: 1 })).data?.status;
-    return { run, onMain: status === "identical" || status === "ahead" };
+    return { run, onMain: status === "identical" || status === "ahead", ...withFirst };
   } catch (error) {
     core.warning(`issue-flow: #${issue.number} regression run ${ref.runId}: its commit was not compared with main (untrusted): ${error?.message ?? error}`);
-    return { run, onMain: false };
+    return { run, onMain: false, ...withFirst };
   }
 }
 

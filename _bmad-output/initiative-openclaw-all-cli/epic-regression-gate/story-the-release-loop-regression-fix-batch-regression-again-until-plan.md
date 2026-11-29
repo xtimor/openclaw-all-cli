@@ -12,7 +12,7 @@ review: 'quick'
 review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
-followup_review_recommended: false
+followup_review_recommended: true
 context: []
 warnings: ['oversized']
 deferred: []
@@ -97,8 +97,20 @@ deferred: []
   - Changelog stamp: a commit that changes only `CHANGELOG.md` on top of the green head: `next` still says **release**; a further code commit: `next` says **rerun**.
   - Stop path: round 2b = a "fix" commit that does not fix (`5710f68`) with round 1's red results: `file-issues` **commented** on #111 instead of opening another; `next`: fix, "round 2 of 3". Round 3 = the real fix (`600474b`) with force_red on T2 (the `regression-job.sh` jq) on the green round-2 result: gate red; `file-issues` opened forced rehearsal issue #112; `next` over [1, 2b, 3]: **stop**, "3 red rounds: the loop stops after 3", with the rounds table.
   - The repo's issue-flow workflow gave both untrusted rehearsal issues `status:todo` (normal triage), not the regression path. Both were closed as not planned with a closing comment. No file of the rehearsal contains the `CURSOR_API_KEY` value (count checked, not printed).
+- Review pass 1 rehearsal (offline: no tier and no live turn ran again; the gate re-decided from each round's saved results with the patched scripts copied into the rehearsal repo, `pass1.sh` in the scratchpad):
+  - Round 1: the gate wrote `gate-input.json`; `file-issues --gate` opened rehearsal issue #113; `next`: fix over #113. Round 2 (the fix): nothing to file; `next`: release.
+  - Round 2b: opened #114 instead of commenting on #113, because it filed seconds after #113 and GitHub's list did not show #113 yet (the same filing a minute later commented on #113; real rounds are hours apart). `next`: fix, round 2 of 3. Round 3 with `--forced true` (as `release.yml` passes `force_red`): one forced issue #115, `findings.json` `forced: true` with one finding; `next` over [1, 2b, 3]: stop, 3 red rounds.
+  - A re-run attempt of round 1 (`GITHUB_RUN_ATTEMPT=2`): no API call, `issues.json` `refused`; `next`: stop with that reason.
+  - A cross-round flake (simulated: round 2's green results declared on round 1's commit): `next` stop with `flakes` naming #113; `mark-flaky` commented on #113 that it is a flake (marker, footer).
+  - #113, #114, #115 closed as not planned, each with a closing comment ending in the footer.
 
 ## Plan Change Log
+
+### 2026-11-29 — Review pass 1, item 11 (the gate must not depend on the loop module)
+- Trigger: `scripts/release-gate.mjs` imported `findingsOf`/`fileErrorFiles` from `scripts/release-loop.mjs`, so the publish path loaded the loop.
+- Amended (outside the intent contract, which still says the findings are "written by the gate"): the gate writes `gate-input.json` (what it decided on) instead of `findings.json`; `file-issues --gate <dir>` names the findings from it and writes `findings.json` into the `release-issues` artifact; `next` reads `findings.json` from there. `FILE_ERROR`/`fileErrorFiles` live in the new `scripts/regression-rows.mjs`, which returns raw names; the gate and the loop each make them one line with their own `flat`.
+- Known-bad state avoided: a loop bug (or its import of the ledger) breaking the gate and so the publish path.
+- KEEP: one scenario per tier + file + name; the trusted marker lines; the gate's verdict logic untouched.
 
 ## Review Triage Log
 
@@ -112,19 +124,36 @@ deferred: []
   - `[owner]` A flake stops the loop even when the gate is green (owner rule "flakes count as bugs"); the release then waits for the owner.
   - Not exercised end to end: the real (non-dry) round (`done` / red-after-green) and the trusted `issues` job on GitHub — covered by `test/release-loop.test.ts` and the post-merge checks below.
 
+### 2026-11-29 — Review pass 1 (the caller's independent review; 11 findings, all routed patch by the caller)
+- verdicts: 11 findings — high 4, medium 6, low 1, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` 1. On an API failure `file-issues` threw before writing `issues.json`, losing what it had filed — `fileIssues` now never throws for the API: `error` plus every item opened or commented on before the failure (an opened issue is recorded before its labels); the CLI writes `issues.json`, prints the summary and exits 1; `next` stops naming the error and what was filed. Tests: "an API failure: the result keeps the error…", the CLI "an API failure still writes issues.json…", "the issues job failed or refused…".
+  - `[high]` `[patch]` 2. Failed tests of a row for another tarball, with refused turns, or of a cancelled or skipped tier were filed as `red` — such rows add infra only; flaky tests of them are not filed either. Tests: four "infra only, its failed tests not filed" fixtures (each with failed tests and an infra cause) and "the same red in this tarball's own row… is still a scenario".
+  - `[high]` `[patch]` 3. A `force_red` run filed its other reds as trusted issues — `findingsOf(…, {forced})` (the dispatch input via `--forced`, or any `force_red:` row entry) makes the whole run one `forced` finding listing the other reds (`also`, never filed); `release.yml` passes `FORCED` from `inputs.force_red`. Trust side: forced and rehearsal markers match no `REGRESSION_WORKFLOWS` entry, pinned by a `regressionRunVerdict` test with a perfect release run. Tests: findingsOf, fileIssues, the CLI `--forced true`, the workflow test, issue-flow.
+  - `[high]` `[patch]` 4. A re-run reset `run_started_at`, so first-attempt issues failed the trust window — `regressionRunVerdict` binds to the first attempt's window (`regression.firstAttempt`, read by apply.mjs through `GET …/runs/{id}/attempts/1` when `run_attempt` > 1; unreadable, another id, not attempt 1, or a `run_attempt` that is no whole number: untrusted), and `file-issues` refuses a re-run attempt (`GITHUB_RUN_ATTEMPT` > 1: files nothing, `refused`, `next` stops: dispatch a new run). implement.md 1.3 says so. Tests: issue-flow verdict and runEvent re-run cases, CLI re-run.
+  - `[medium]` `[patch]` 5. Owner-stopped issues were still fixable — an own issue with `status:blocked`, `status:declined` or (release mode) no `source:regression` is commented on with `ownerStopped`, never re-filed, and `fixable` skips it; `next` stops for the owner when only such issues remain. Tests: fileIssues and nextStep owner-stopped cases.
+  - `[medium]` `[patch]` 6. A real round that passed with a flaky test was reported as "nothing was published" — it is `done`: published, with the version, the tag, the release and npm links, plus the flake filed as a bug; docs/release.md For agents step 4 and the rounds' `done` say so. Test: "a real release with a flaky test passed its gate…".
+  - `[medium]` `[patch]` 7. A cross-round flake left the earlier round's issue filed as a plain red — `next` returns `flakes` (key, issue from the round it was red in, both run links) and the new `mark-flaky --decision` comments once on each issue that it is a flake; docs tell the agent to run it. Tests check the issue's comment (once, its marker, its text), not only the action; the CLI too.
+  - `[medium]` `[patch]` 8. The real round's head was never compared with the dry run — `next` compares it with the last green dry round (`CHANGELOG.md`-only diffs are the same code) and reports "the release ran code the dry run never tested" (also with no green dry run before it). Test: "the real release ran other code than the green dry run…".
+  - `[medium]` `[patch]` 9. A tier job that ended `failure` with every row passed was not infra — infra entry "the jobs ended failure although every result passed", so `next` stops with that cause. Test added.
+  - `[low]` `[patch]` 10. The header said one forced issue per run while the code commented on the open one, and the forced comment was malformed (an empty test path, "force_red > force_red") — chose "one open forced issue, later forced runs comment" (as the beta workflow does); header and docs/release.md say so; the forced comment names the tiers and the tarball. Test: the comment's exact first lines.
+  - `[high]` `[patch]` 11. The gate (publish path) depended on the loop module — the shared `scripts/regression-rows.mjs` (raw names; each caller keeps its own `flat`) and `gate-input.json` instead of the gate computing findings (Plan Change Log above). Tests: release-gate writes `gate-input.json` and no `findings.json`; the workflow test refuses any import of the loop in the gate.
+- Red on the old code: with the pre-pass-1 `release-loop.mjs`, `transitions.mjs` and `apply.mjs` put back, every new test above fails (25 failures, among them both re-run trust tests); the forced-marker verdict test passes there by design (it pins existing behavior).
+- Observation (no change): in the pass 1 rehearsal, round 2b's filing seconds after round 1's opened a second issue (#114 beside #113), because GitHub's issue list did not show #113 yet; the same filing a minute later commented on #113. Real rounds are about three hours apart, so this does not arise in the loop.
+
 ## Auto Run Result
 
 - Summary: the release loop. `release.yml` gains an `issues` job (dispatch from `main` only, `issues: write`, no secret) that files each red scenario of the gate as one trusted `type:bug` + `source:regression` + `regression:release` issue with the run link, links an open ledger issue (#109) instead of duplicating it, and comments on its own open issue on later rounds. `scripts/release-loop.mjs` (`file-issues`, `next`) and the gate's new `findings.json`; `docs/release.md` For agents is the loop (dry run, fix batch, dry run, stamp the changelog, real release; stop at 3 red rounds, a flake, an infra red, or nothing fixable).
 - Files: `scripts/release-loop.mjs` (new: findings, filing, next step), `scripts/release-gate.mjs` (writes `findings.json`, shares the row parsing), `.github/workflows/release.yml` (the `issues` job; matrix untouched), `.github/labels.yml` (`regression:release`), tests (`release-loop` new with 40 tests; `release-gate`, `release-workflow`, `release-script`, `sync-labels`), docs (`docs/release.md`, `docs/agents/implement.md`, `docs/issues.md`, `epic-distribution/issue-flow.md`), `scripts/issue-flow/transitions.mjs` (comments), `MEMORY.md`.
-- Review: self-review only (above), no patches, nothing deferred; independent review pending with the caller. `followup_review_recommended: false`.
-- Verification: `npm test` 79 files / 2336 tests passed (115 skipped); `npm run typecheck` clean; shellcheck of the new `run:` block clean; the rehearsal met all three acceptance criteria (Implementation Notes).
-- Post-merge checks: dispatch `release.yml` dry run on main and confirm the `issues` job runs with `issues: write`, a red scenario's issue is trusted by the issue flow (`source:regression` kept, triage skipped) and `gh run download` gives `release-gate` and `release-issues` for `next`; a second dry run comments instead of duplicating; the #109 red links #109; then one whole loop to the real release.
-- Residual risks: the real `issues` job and the trusted path were never run on GitHub (dispatch works only from `main`); the loop stops on #109 alone until the owner decides.
+- Review: self-review (no patches), then the caller's pass 1: 11 findings, all patched (high 4, medium 6, low 1), nothing deferred or rejected. Pass 1 adds `scripts/regression-rows.mjs` (new), the `mark-flaky` command, `gate-input.json`, the first-attempt trust window in `scripts/issue-flow/transitions.mjs` and `apply.mjs`, and tests in `test/issue-flow.test.ts`. `followup_review_recommended: true`: four `high` entries were patched; the named unverified risk is the trust window's first-attempt read (`GET …/runs/{id}/attempts/1` giving attempt 1's own `run_started_at`/`updated_at`/`status`), which only a re-run on GitHub shows.
+- Verification: after pass 1, `npm test` 79 files / 2357 tests passed (115 skipped); `npm run typecheck` clean; shellcheck of the changed `run:` line clean; the original rehearsal met all three acceptance criteria, and the pass 1 offline rehearsal (Implementation Notes) re-ran the filing and `next` with the patched scripts.
+- Post-merge checks: dispatch `release.yml` dry run on main and confirm the `issues` job runs with `issues: write`, a red scenario's issue is trusted by the issue flow (`source:regression` kept, triage skipped) and `gh run download` gives `release-gate` (`gate.json`, `gate-input.json`) and `release-issues` (`findings.json`, `issues.json`) for `next`; a second dry run comments instead of duplicating; the #109 red links #109; re-run one job of a finished red dry run and confirm its first-attempt issue stays trusted and the re-run's `issues` job refuses; a `force_red` dry run files only the forced issue; then one whole loop to the real release.
+- Residual risks: the real `issues` job, the trusted path and the attempts API read were never run on GitHub (dispatch works only from `main`); a regression-beta issue filed by a re-run attempt is now untrusted (goes to triage); the loop stops on #109 alone until the owner decides.
 
 ## Design Notes
 
 - Real release on the same code: after a green dry run the agent stamps the changelog (a pull request that changes only `CHANGELOG.md`), then dispatches the real release on main's head; `next` accepts that head when `git diff --name-only <dry sha> <head>` is empty or only `CHANGELOG.md`. The real run's own gate re-runs on that commit before publish (4.7).
-- Round input for `next`: one dir per round with `run.json` (`gh run view --json databaseId,url,headSha`), the `release-gate` artifact (`gate.json`, `findings.json`) and the `release-issues` artifact (`issues.json`). Stateless: the agent passes all rounds of this loop.
+- Round input for `next`: one dir per round with `run.json` (`gh run view --json databaseId,url,headSha`), the `release-gate` artifact (`gate.json`) and the `release-issues` artifact (`findings.json`, `issues.json`; review pass 1 moved `findings.json` there, Plan Change Log). Stateless: the agent passes all rounds of this loop.
 - Order in `next`: green without flakes -> release/done; flake -> stop; 3 red rounds -> stop; infra -> stop; nothing fixable (known open, forced) -> stop; else fix. At most 6 dry runs.
 
 ## Verification

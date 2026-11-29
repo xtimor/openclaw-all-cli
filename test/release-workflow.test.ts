@@ -56,7 +56,12 @@ describe("release.yml: nothing publishes while a tier is red", () => {
     );
     expect(issues).toMatch(/permissions:\n\s+contents: read\n\s+issues: write/);
     expect(issues).toContain("name: release-gate\n          path: ${{ runner.temp }}/release-gate");
-    expect(issues).toContain('run: node scripts/release-loop.mjs file-issues --findings "$RUNNER_TEMP/release-gate/findings.json" --out "$RUNNER_TEMP/release-issues/issues.json" --run-url "$RUN_URL"');
+    expect(issues).toContain('run: node scripts/release-loop.mjs file-issues --gate "$RUNNER_TEMP/release-gate" --out "$RUNNER_TEMP/release-issues/issues.json" --run-url "$RUN_URL" --forced "$FORCED"');
+    // The dispatch input force_red reaches the job: a forced run's one issue is marked forced (never trusted), whatever else is red.
+    expect(issues).toContain("FORCED: ${{ inputs.force_red != '' && inputs.force_red != 'none' && 'true' || 'false' }}");
+    // The gate (the publish path) imports nothing of the loop; both read result rows through scripts/regression-rows.mjs.
+    expect(read("scripts/release-gate.mjs")).not.toMatch(/(from|import\()\s*["'][^"']*release-loop/);
+    expect(read("scripts/release-gate.mjs")).toContain('from "./regression-rows.mjs"');
     expect(issues).toContain("GITHUB_TOKEN: ${{ github.token }}");
     expect(issues).toContain("name: release-issues");
     expect(issues).toContain("persist-credentials: false");

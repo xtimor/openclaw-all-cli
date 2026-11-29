@@ -1082,6 +1082,7 @@ function fakeGithub(
     events?: Record<number, unknown[]>;
     comments?: Record<number, Array<string | { body: string; login: string }>>;
     runs?: Record<number, object>;
+    attempts?: Record<number, object>;
     compare?: Record<string, string>;
   } = {},
 ) {
@@ -1129,6 +1130,12 @@ function fakeGithub(
       getWorkflowRun: ({ run_id }: { run_id: number }) =>
         record(`run ${run_id}`, () => {
           const found = options.runs?.[run_id];
+          if (!found) throw Object.assign(new Error("Not Found"), { status: 404 });
+          return { data: structuredClone(found) };
+        }),
+      getWorkflowRunAttempt: ({ run_id, attempt_number }: { run_id: number; attempt_number: number }) =>
+        record(`attempt ${run_id} ${attempt_number}`, () => {
+          const found = attempt_number === 1 ? options.attempts?.[run_id] : undefined;
           if (!found) throw Object.assign(new Error("Not Found"), { status: 404 });
           return { data: structuredClone(found) };
         }),
@@ -1818,6 +1825,37 @@ describe("source:regression (epic-regression-gate ticket 11)", () => {
     expect(t.regressionRunVerdict(filed(LABELS, BOT, { body: releaseBody }), trustedRun(), { repo: REPO })).toBe("untrusted");
     // A tag push release run is not a schedule or a dispatch: untrusted.
     expect(t.regressionRunVerdict(filed(LABELS, BOT, { body: releaseBody }), trustedRun({ path: ".github/workflows/release.yml", event: "push" }), { repo: REPO })).toBe("untrusted");
+    // The release loop's forced and rehearsal issues (scripts/release-loop.mjs): never trusted, even from a perfect release run.
+    const releaseRun = trustedRun({ path: ".github/workflows/release.yml", event: "workflow_dispatch" });
+    for (const mode of ["forced", "rehearsal"]) {
+      const body = `<!-- regression-release run=${RUN} ${mode} -->\n<!-- regression-scenario tier=gateway key=${"0".repeat(16)} -->\nx`;
+      expect(t.regressionRunVerdict(filed(LABELS, BOT, { body }), releaseRun, { repo: REPO }), mode).toBe("untrusted");
+    }
+  });
+
+  it("a re-run: the first attempt's window binds (a re-run moves the run's own start), a later attempt's issue and an unreadable first attempt are untrusted", () => {
+    const releaseBody = `<!-- regression-release run=${RUN} -->\nThe release gate is red.`;
+    const release = { path: ".github/workflows/release.yml", event: "workflow_dispatch" };
+    // Attempt 2 started at 11:00, after the issue (10:00) of attempt 1 (09:40 to 10:10).
+    const rerun = goodRun({ ...release, run_attempt: 2, run_started_at: "2026-10-20T11:00:00Z", updated_at: "2026-10-20T11:30:00Z" });
+    const first = goodRun({ ...release, run_attempt: 1 });
+    const issueOf = (created_at = CREATED) => filed(LABELS, BOT, { body: releaseBody, created_at });
+    expect(t.regressionRunVerdict(issueOf(), { run: rerun, onMain: true, firstAttempt: first }, { repo: REPO })).toBe("trusted");
+    // The bug this fixes: with the run's own (re-run) window, attempt 1's issue looked opened before the run started.
+    expect(t.regressionRunVerdict(issueOf(), { run: rerun, onMain: true, firstAttempt: { ...first, run_started_at: rerun.run_started_at } }, { repo: REPO })).toBe("untrusted");
+    // An issue of attempt 2 is outside attempt 1's window: the issues job files nothing on a re-run attempt anyway.
+    expect(t.regressionRunVerdict(issueOf("2026-10-20T11:10:00Z"), { run: rerun, onMain: true, firstAttempt: first }, { repo: REPO })).toBe("untrusted");
+    for (const [name, firstAttempt] of [
+      ["no first attempt read", undefined],
+      ["the first attempt could not be read", null],
+      ["another run's attempt", { ...first, id: RUN + 1 }],
+      ["not attempt 1", { ...first, run_attempt: 2 }],
+    ] as const) {
+      expect(t.regressionRunVerdict(issueOf(), { run: rerun, onMain: true, firstAttempt }, { repo: REPO }), name).toBe("untrusted");
+    }
+    for (const attempt of ["x", 0, 1.5, -1]) expect(t.regressionRunVerdict(issueOf(), { run: { ...rerun, run_attempt: attempt }, onMain: true, firstAttempt: first }, { repo: REPO }), String(attempt)).toBe("untrusted");
+    // Attempt 1 itself (or no run_attempt, as before) uses the run's own window.
+    expect(t.regressionRunVerdict(issueOf(), trustedRun({ ...release, run_attempt: 1 }), { repo: REPO })).toBe("trusted");
   });
 
   it("regressionRunRef reads only an exact first-line marker; a forced, trailing, quoted, or later-line marker names no run", () => {
@@ -1976,6 +2014,16 @@ describe("source:regression (epic-regression-gate ticket 11)", () => {
         expect(result, name).toEqual([{ issue: 12, actions: removed(1) }]);
         expect(fake.labelsOf(12), name).toEqual(["status:todo", "type:bug", "regression:beta"]);
       }
+    });
+
+    it("a re-run: it reads the first attempt too, and that attempt's window keeps attempt 1's issue trusted", async () => {
+      const rerun = goodRun({ run_attempt: 2, run_started_at: "2026-10-20T11:00:00Z", updated_at: "2026-10-20T11:30:00Z" });
+      const fake = fakeGithub([betaIssue()], { events: { 12: created() }, runs: { [RUN]: rerun }, attempts: { [RUN]: goodRun({ run_attempt: 1 }) }, compare: { ["a".repeat(40)]: "ahead" } });
+      expect(await apply.runEvent({ github: fake.github, context: ctx("issues", payload), core: fakeCore(), env })).toEqual([]);
+      expect(fake.calls).toEqual(["get 12", "events 12", `run ${RUN}`, `attempt ${RUN} 1`, `compare ${"a".repeat(40)}...main`]);
+      // The first attempt cannot be read: untrusted, the label goes.
+      const blind = fakeGithub([betaIssue()], { events: { 12: created() }, runs: { [RUN]: rerun }, compare: { ["a".repeat(40)]: "ahead" } });
+      expect(await apply.runEvent({ github: blind.github, context: ctx("issues", payload), core: fakeCore(), env })).toEqual([{ issue: 12, actions: removed(1) }]);
     });
 
     it("no marker: no run is read, and the label goes", async () => {

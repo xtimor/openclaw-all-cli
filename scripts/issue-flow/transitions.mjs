@@ -212,6 +212,12 @@ const timeOf = (value) => {
  * other check passed but the run is not completed yet (its time window is still open; nothing is decided); else `"untrusted"`: no or a
  * forced marker, an unreadable run, another id, workflow, branch, event, or repository, a commit not on `main`, or an issue or label
  * outside `run_started_at`..`updated_at`.
+ *
+ * The time window is the run's first attempt, always: a re-run of any job starts a new attempt and moves the run's own
+ * `run_started_at` and `updated_at`, so for `run_attempt` > 1 `regression.firstAttempt` must be that attempt (`GET
+ * .../actions/runs/{id}/attempts/1`, apply.mjs) and its window binds. An issue from a later attempt is untrusted (the release
+ * loop's `issues` job files nothing on a re-run attempt); an unreadable first attempt, or a `run_attempt` that is no whole number,
+ * is untrusted too.
  */
 export function regressionRunVerdict(rawIssue, regression, { repo = "", labeledAt } = {}) {
   const issue = normalizeIssue(rawIssue);
@@ -221,12 +227,20 @@ export function regressionRunVerdict(rawIssue, regression, { repo = "", labeledA
   const here = lower(repo);
   if (String(run.id ?? "") !== ref.runId || run.path !== ref.path || run.head_branch !== REGRESSION_RUN_BRANCH || !REGRESSION_RUN_EVENTS.includes(run.event)) return "untrusted";
   if (here === "" || lower(run.repository?.full_name) !== here || lower(run.head_repository?.full_name) !== here || regression.onMain !== true) return "untrusted";
-  const started = timeOf(run.run_started_at);
+  const attempt = run.run_attempt === undefined || run.run_attempt === null ? 1 : Number(run.run_attempt);
+  if (!Number.isInteger(attempt) || attempt < 1) return "untrusted";
+  let window = run;
+  if (attempt > 1) {
+    const first = regression.firstAttempt;
+    if (first === null || typeof first !== "object" || String(first.id ?? "") !== ref.runId || Number(first.run_attempt) !== 1) return "untrusted";
+    window = first;
+  }
+  const started = timeOf(window.run_started_at);
   const created = timeOf(issue.createdAt);
   const label = labeledAt === undefined || labeledAt === null ? created : timeOf(labeledAt);
   if (!Number.isFinite(started) || !Number.isFinite(created) || !Number.isFinite(label) || created < started || label < started) return "untrusted";
-  if (run.status !== "completed") return "pending";
-  const updated = timeOf(run.updated_at);
+  if (window.status !== "completed") return "pending";
+  const updated = timeOf(window.updated_at);
   return Number.isFinite(updated) && created <= updated && label <= updated ? "trusted" : "untrusted";
 }
 

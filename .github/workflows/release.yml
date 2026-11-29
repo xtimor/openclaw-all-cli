@@ -221,7 +221,8 @@ jobs:
   # The release loop (ticket 4.8, docs/release.md "Release loop"): every red scenario of the gate becomes one issue, so it
   # goes straight to work. Only on a dispatch from main: the issue flow trusts `source:regression` only for an issue that a
   # run of this file on main opened (its first line names the run; scripts/issue-flow/transitions.mjs, REGRESSION_WORKFLOWS).
-  # A known open issue the ledger names is linked instead, and an open issue of the same scenario gets a comment.
+  # A known open issue the ledger names is linked instead, and an open issue of the same scenario gets a comment. It reads
+  # the gate's gate-input.json (the gate imports nothing of the loop); a re-run attempt files nothing.
   issues:
     needs: [prepare, gate]
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (needs.gate.result == 'success' || needs.gate.result == 'failure') }}
@@ -246,7 +247,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node scripts/release-loop.mjs file-issues --findings "$RUNNER_TEMP/release-gate/findings.json" --out "$RUNNER_TEMP/release-issues/issues.json" --run-url "$RUN_URL"
+          # A force_red run is no finding: its one issue is marked forced (never trusted), whatever else is red.
+          FORCED: ${{ inputs.force_red != '' && inputs.force_red != 'none' && 'true' || 'false' }}
+        run: node scripts/release-loop.mjs file-issues --gate "$RUNNER_TEMP/release-gate" --out "$RUNNER_TEMP/release-issues/issues.json" --run-url "$RUN_URL" --forced "$FORCED"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
