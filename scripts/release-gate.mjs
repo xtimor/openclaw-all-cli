@@ -8,16 +8,24 @@
 //
 // The tiers: T1 unit (scripts/ci-check.sh, run by release.sh prepare: the `prepare` job's result), T2 Gateway, T3 Control
 // UI, T4 live (each a call of regression.yml: the call job's result and its `results` output, else the result files it
-// uploaded). A tier is green only when its job succeeded, it has at least one result, every result is `passed`, and
-// every result tested the prepared tarball (its sha256). T1 to T3 red: red, with no override. T4 red: red, unless the
-// owner's reason to "release despite red" is given (the dispatch input `live_red_reason`); then the gate passes and
-// gate-notes.md holds the reason and the red live tests by name (never their messages), for the release notes.
+// uploaded). A tier is green only when its job succeeded, it has at least one result and one for every requested version,
+// every result is `passed`, and every result tested the prepared tarball (its sha256). T1 to T3 red: red, with no
+// override. T4 red: red, unless the owner's reason to "release despite red" is given (the dispatch input
+// `live_red_reason`) AND the red is only named test failures on the release tarball: the live jobs ran and failed, there
+// is a result for every requested live version, every result tested the prepared sha256, and every red result is
+// `failed` with at least one failed test by name (no turn cap refusal, no file that failed outside its tests; a
+// force_red counts only on a dry run). A live tier that did not run (no key, the `live-ref` refusal, an environment
+// refusal, a cancel), has no or a missing result, an `error` result, or a result for another tarball is red with no
+// override, the same as T1 to T3. With the override the gate passes and gate-notes.md holds the reason and the red live
+// tests by name (never their messages), for the release notes; the summary names them the same way.
 //
 // decide env: GATE_OUT (dir), GATE_TAG, GATE_VERSION, GATE_SHA256, GATE_TARBALL, GATE_DRY_RUN (true|false),
 //   GATE_CHECKS_SECONDS, GATE_PREPARE (the prepare job's result), GATE_GATEWAY, GATE_UI, GATE_LIVE (the call jobs'
 //   results), GATE_GATEWAY_RESULTS, GATE_UI_RESULTS, GATE_LIVE_RESULTS (their `results` outputs, JSON), GATE_RESULTS_DIR
 //   (holds gateway/, ui/, live/ with the downloaded result-<version>.json files, read when an output is missing),
-//   GATE_LIVE_RED_REASON. Also GITHUB_STEP_SUMMARY and GITHUB_OUTPUT (`verdict=pass|fail`) when set.
+//   GATE_GATEWAY_VERSIONS, GATE_UI_VERSIONS, GATE_LIVE_VERSIONS (the requests each call was given, space-separated, e.g.
+//   `min latest`: a tier missing a result for one is red; the live override needs GATE_LIVE_VERSIONS), GATE_LIVE_RED_REASON.
+//   Also GITHUB_STEP_SUMMARY and GITHUB_OUTPUT (`verdict=pass|fail`) when set.
 //   Exit 0 on pass, 1 on red, 2 on usage.
 // check: exit 0 when the gate file says pass for this sha256 and version (prints the one summary line, writes the notes
 //   addendum, maybe empty, to --notes-out); 1 otherwise, with the reason on stderr.
@@ -103,12 +111,39 @@ function liveRedNames(row) {
   return names;
 }
 
+/** The requests a result row answers: its `requests` (regression.yml adds them) and its own `requested`. */
+function requestsOf(row) {
+  const out = new Set(Array.isArray(row.requests) ? row.requests.map(String) : []);
+  if (typeof row.requested === "string" && row.requested) out.add(row.requested);
+  return out;
+}
+
+/** "" when a red live result is only named test failures (its tests ran on it and some failed by name); else why not. */
+function namedFailure(row, dryRun) {
+  const version = flat(row.version || "unknown version", 60);
+  if (row.result !== "failed") return `OpenClaw ${version}: the result is ${flat(row.result || "missing", 40)}, not a test failure`;
+  const tests = Array.isArray(row.tests) ? row.tests : [];
+  const failedTests = tests.filter((test) => test?.state === "failed");
+  if (Number(row.refusedTurns) > 0) return `OpenClaw ${version}: the turn cap refused ${Number(row.refusedTurns)} turns, so not every test ran`;
+  const failedFiles = (Array.isArray(row.files) ? row.files : []).filter((file) => file?.result === "failed");
+  const outside = failedFiles.filter((file) => !failedTests.some((test) => test.file === file.file));
+  if (outside.length > 0) return `OpenClaw ${version}: ${flat(outside[0].file, 100)} failed outside its tests (an import or a hook), so its tests did not run`;
+  if (failedTests.length > 0) return "";
+  const forced = Array.isArray(row.failed) && row.failed.some((entry) => String(entry).startsWith("force_red:"));
+  const ran = tests.some((test) => test?.state === "passed");
+  if (forced && dryRun && ran) return "";
+  if (forced && !dryRun) return `OpenClaw ${version}: force_red outside a dry run`;
+  return `OpenClaw ${version}: failed with no failed test to name`;
+}
+
 /** One tier's verdict: green, the problems that make it red, and its rows. */
-function judgeTier(tier, job, rows, sha256) {
+function judgeTier(tier, job, rows, sha256, expected = []) {
   const problems = [];
   if (tier.id !== "unit") {
     if (job !== "success") problems.push(`the ${tier.title} jobs ended ${job || "without running"}`);
     if (rows.length === 0) problems.push("no result");
+    const answered = new Set(rows.flatMap((row) => [...requestsOf(row)]));
+    for (const request of expected) if (!answered.has(request)) problems.push(`no result for the requested OpenClaw ${flat(request, 40)}`);
     for (const row of rows) {
       const version = flat(row.version || "unknown version", 60);
       if (row.result !== "passed") problems.push(`OpenClaw ${version}: ${flat(row.result || "no result", 40)}`);
@@ -121,23 +156,49 @@ function judgeTier(tier, job, rows, sha256) {
 }
 
 /**
+ * Why the owner's override may not apply to the red live tier ([] when it may): it applies only to named test failures
+ * on the release tarball, so it never lets through a tarball the live tier did not test.
+ */
+function overrideRefusals(live, sha256, expected, dryRun) {
+  if (live.green) return [];
+  const why = [];
+  if (live.job !== "failure") why.push(`the live jobs ended ${live.job || "without running"}, not failed after running`);
+  if (live.rows.length === 0) why.push("no live result");
+  if (expected.length === 0) why.push("the requested live versions are unknown (GATE_LIVE_VERSIONS)");
+  const answered = new Set(live.rows.flatMap((row) => [...requestsOf(row)]));
+  for (const request of expected) if (!answered.has(request)) why.push(`no live result for the requested OpenClaw ${flat(request, 40)}`);
+  for (const row of live.rows) {
+    const version = flat(row.version || "unknown version", 60);
+    const refusal = row.result === "passed" ? "" : namedFailure(row, dryRun);
+    if (refusal) why.push(refusal);
+    if (row.sha256 !== sha256) why.push(`OpenClaw ${version}: not a result for the release tarball`);
+  }
+  if (why.length === 0 && !live.rows.some((row) => row.result !== "passed")) why.push("the live jobs failed with no red test to name");
+  return why;
+}
+
+/**
  * The gate's decision. `input`: {tag, version, sha256, tarball, dryRun, checksSeconds, jobs: {unit, gateway, ui, live}, rows:
  * {gateway, ui, live}, reason}. Returns {verdict, overridden, reason, tiers, totals, notes, summary, line}.
  */
 export function decide(input) {
   const sha256 = String(input.sha256 ?? "");
   const reason = normalizeReason(input.reason);
-  const tiers = TIERS.map((tier) => judgeTier(tier, input.jobs?.[tier.id], tier.id === "unit" ? [] : (input.rows?.[tier.id] ?? []), sha256));
+  const expected = (id) => (Array.isArray(input.expected?.[id]) ? input.expected[id].map(String).filter(Boolean) : []);
+  const tiers = TIERS.map((tier) =>
+    judgeTier(tier, input.jobs?.[tier.id], tier.id === "unit" ? [] : (input.rows?.[tier.id] ?? []), sha256, tier.id === "unit" ? [] : expected(tier.id)),
+  );
   if (!/^[0-9a-f]{64}$/.test(sha256)) {
     tiers[0].problems.push("no sha256 of the prepared tarball");
     tiers[0].green = false;
   }
   const blocking = tiers.filter((tier) => !tier.overridable && !tier.green);
   const live = tiers.find((tier) => tier.id === "live");
+  live.overrideRefusals = overrideRefusals(live, sha256, expected("live"), input.dryRun === true);
   let verdict = "fail";
   let overridden = false;
   if (blocking.length === 0 && live.green) verdict = "pass";
-  else if (blocking.length === 0 && reason) {
+  else if (blocking.length === 0 && reason && live.overrideRefusals.length === 0) {
     verdict = "pass";
     overridden = true;
   }
@@ -165,7 +226,9 @@ export function decide(input) {
   let line;
   if (verdict === "pass" && overridden) line = `passed with the owner's override of the red live tier ("release despite red": ${reason})`;
   else if (verdict === "pass") line = "passed: every tier is green on the release tarball";
-  else line = `red: ${blocking.length > 0 ? blocking.map((tier) => tier.title).join(", ") : "T4 live"} — nothing is published`;
+  else if (blocking.length > 0) line = `red: ${blocking.map((tier) => tier.title).join(", ")} — nothing is published`;
+  else if (live.overrideRefusals.length > 0) line = "red: T4 live, with no override (the live tier did not test the release tarball to the end) — nothing is published";
+  else line = "red: T4 live — nothing is published";
 
   const summary = summaryOf({ input, sha256, reason, tiers, verdict, overridden, totals, live });
   return { verdict, overridden, reason: overridden ? reason : "", reasonGiven: reason !== "", tiers, totals, notes, summary, line };
@@ -177,7 +240,7 @@ function summaryOf({ input, sha256, reason, tiers, verdict, overridden, totals, 
   out.push(`## Release gate: openclaw-all-cli ${flat(input.version || "?", 60)} (${mode})`, "");
   if (verdict === "pass" && overridden) out.push(`**Passed with the owner's override.** The live tier (T4) is red; the owner's "release despite red" lets it through, and the reason goes into the release notes. ${input.dryRun ? "The publish dry run runs next." : "Publish runs next."}`);
   else if (verdict === "pass") out.push(`**Passed.** Every tier is green on the release tarball. ${input.dryRun ? "The publish dry run runs next." : "Publish runs next."}`);
-  else out.push("**Red: nothing is published.** Fix the red tiers below (or, for the live tier only, the owner may release despite red) and run the release again.");
+  else out.push("**Red: nothing is published.** Fix the red tiers below (or, when the live tier's only red is named test failures on this tarball, the owner may release despite red) and run the release again.");
   out.push("", `Tarball \`${flat(input.tarball || "?", 120)}\`, sha256 \`${flat(sha256 || "?", 80)}\`: a result counts only when it tested this file.`, "");
   out.push("| Tier | OpenClaw | Requested | Result | Time | Cursor tokens |", "| --- | --- | --- | --- | --- | --- |");
   const unit = tiers[0];
@@ -197,6 +260,16 @@ function summaryOf({ input, sha256, reason, tiers, verdict, overridden, totals, 
     out.push("", "### Red", "");
     for (const tier of red) {
       for (const problem of tier.problems) out.push(`- ${tier.title}: ${flat(problem)}`);
+      if (tier.id === "live") {
+        // By name only, as in the release notes: a live failure message can quote Cursor's answers.
+        for (const row of tier.rows.filter((r) => r.result !== "passed")) {
+          const names = liveRedNames(row);
+          for (const name of names.slice(0, 30)) out.push(`  - OpenClaw ${flat(row.version, 60)}: \`${name}\``);
+          if (names.length > 30) out.push(`  - and ${names.length - 30} more (the tier's own summary lists them)`);
+        }
+        for (const why of tier.overrideRefusals ?? []) out.push(`- T4 live, no override: ${flat(why)}`);
+        continue;
+      }
       for (const row of tier.rows.filter((r) => Array.isArray(r.failed) && r.failed.length > 0)) {
         for (const failed of row.failed.slice(0, 30)) out.push(`  - OpenClaw ${flat(row.version, 60)}: \`${flat(failed)}\``);
         if (row.failed.length > 30) out.push(`  - and ${row.failed.length - 30} more (the tier's own summary lists them)`);
@@ -207,8 +280,9 @@ function summaryOf({ input, sha256, reason, tiers, verdict, overridden, totals, 
     out.push("", "### Override (live tier only)", "");
     if (overridden) out.push(`The owner released despite a red live tier. Reason: ${reason}`, "", "The release notes get the reason and the red live tests.");
     else if (tiers.some((tier) => !tier.overridable && !tier.green)) out.push(`A reason was given (${reason}), but T1 to T3 have no override: the release stays red.`);
+    else if (!live.green) out.push(`A reason was given (${reason}), but the override applies only to named live test failures on this tarball, and here: ${live.overrideRefusals.map((why) => flat(why)).join("; ")}. The release stays red.`);
     else out.push(`A reason was given (${reason}), but the live tier is green: the override is not used and the notes stay as they are.`);
-  } else if (!live.green && tiers.every((tier) => tier.overridable || tier.green)) {
+  } else if (!live.green && live.overrideRefusals.length === 0 && tiers.every((tier) => tier.overridable || tier.green)) {
     out.push("", "Only the live tier is red. The owner may release despite red: a new dispatch with `live_red_reason` set to the owner's reason (docs/release.md, \"Release gate\").");
   }
   return `${out.join("\n")}\n`;
@@ -218,6 +292,8 @@ function readGateEnv(env) {
   const dir = env.GATE_RESULTS_DIR || "";
   const rows = {};
   for (const id of ["gateway", "ui", "live"]) rows[id] = tierRows(env[`GATE_${id.toUpperCase()}_RESULTS`], dir ? join(dir, id) : "");
+  const expected = {};
+  for (const id of ["gateway", "ui", "live"]) expected[id] = String(env[`GATE_${id.toUpperCase()}_VERSIONS`] ?? "").split(/\s+/).filter(Boolean);
   const checks = env.GATE_CHECKS_SECONDS === undefined || env.GATE_CHECKS_SECONDS === "" ? null : Number(env.GATE_CHECKS_SECONDS);
   return {
     tag: env.GATE_TAG || "",
@@ -228,6 +304,7 @@ function readGateEnv(env) {
     checksSeconds: Number.isFinite(checks) ? checks : null,
     jobs: { unit: env.GATE_PREPARE || "", gateway: env.GATE_GATEWAY || "", ui: env.GATE_UI || "", live: env.GATE_LIVE || "" },
     rows,
+    expected,
     reason: env.GATE_LIVE_RED_REASON || "",
   };
 }
@@ -251,12 +328,13 @@ export function runDecide(env = process.env) {
     dryRun: input.dryRun,
     line: result.line,
     totals: result.totals,
-    tiers: result.tiers.map(({ id, title, job, green, problems, rows }) => ({
+    tiers: result.tiers.map(({ id, title, job, green, problems, rows, overrideRefusals: refusals }) => ({
       id,
       title,
       job,
       green,
       problems,
+      ...(id === "live" ? { overrideRefusals: refusals ?? [] } : {}),
       rows: rows.map((row) => ({ version: row.version ?? null, requests: row.requests ?? null, result: row.result ?? null, seconds: row.seconds ?? null, sha256: row.sha256 ?? null, tokens: tokenTotal(row) })),
     })),
   };

@@ -104,8 +104,6 @@ jobs:
           RELEASE_EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
           RELEASE_FORCE_RED: ${{ github.event_name == 'workflow_dispatch' && inputs.force_red || 'none' }}
-          # Whether the secret is set, never the secret: a first release without it fails here, before the tiers.
-          RELEASE_STAGE_TOKEN_SET: ${{ secrets.NPM_TOKEN != '' }}
       # The one tarball every tier tests and publish publishes.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -202,6 +200,11 @@ jobs:
           GATE_GATEWAY_RESULTS: ${{ needs.gateway.outputs.results }}
           GATE_UI_RESULTS: ${{ needs.ui.outputs.results }}
           GATE_LIVE_RESULTS: ${{ needs.live.outputs.results }}
+          # The `versions` of the calls above: a tier with no result for one of them is red (and the live override
+          # needs a live result for each).
+          GATE_GATEWAY_VERSIONS: min extended-stable latest
+          GATE_UI_VERSIONS: min extended-stable latest
+          GATE_LIVE_VERSIONS: min latest
           # Only a dispatch has it; a tag push never overrides.
           GATE_LIVE_RED_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.live_red_reason || '' }}
       - if: always()

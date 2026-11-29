@@ -51,6 +51,24 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
 
+  # actionlint on every workflow (ticket 4.7): the job graphs, `needs` and outputs, expressions, reusable-workflow inputs
+  # and outputs, and permissions, which GitHub otherwise checks only when a workflow runs (release.yml runs only on a
+  # release). The official image at an exact version; no secret, no write. Its shellcheck and pyflakes passes are off:
+  # this job proves the workflow structure, and the `run:` scripts are checked by their own tests.
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        uses: docker://rhysd/actionlint:1.7.9
+        with:
+          args: -color -shellcheck= -pyflakes=
+
   # ClawHub's own checks on the packed plugin (ticket 3.30), with the `clawhub` CLI pinned to an exact version and run
   # under Node: Plugin Inspector (`clawhub package validate`) on the unpacked tarball, then
   # `clawhub package publish --family code-plugin --dry-run`, which applies ClawHub's package.json rules locally and

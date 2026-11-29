@@ -370,11 +370,12 @@ describe("release.sh", () => {
       expect(o.stdout + o.stderr + o.summary).not.toContain(SECRET);
     });
 
-    it("fails before checks and staging, naming NPM_TOKEN, when the secret is missing", () => {
+    it("fails in publish before staging, naming NPM_TOKEN, when the secret is missing (prepare never sees it)", () => {
       const o = release(base);
       expect(o.status).not.toBe(0);
       expect(o.stderr).toContain("NPM_TOKEN");
-      expect(called(o, "ci-check")).toEqual([]);
+      expect(o.stdout).toContain("First release: the publish job needs the NPM_TOKEN secret");
+      expect(called(o, "ci-check")).toHaveLength(1);
       expect(published(o)).toEqual([]);
       expect(called(o, "gh ")).toEqual([]);
     });
@@ -1170,18 +1171,16 @@ describe("release.sh phases and the regression gate (ticket 4.7)", () => {
     expect(published(dry)).toEqual([]);
   });
 
-  it("first release: prepare (no secret) trusts RELEASE_STAGE_TOKEN_SET, publish checks the token itself", () => {
+  it("first release: prepare gets no secret and ignores any token flag; publish checks the token itself", () => {
     const first = { RELEASE_TAG: "v1.0.0", DRY_RUN: "false", STUB_PACKAGE: "missing" };
-    const noFlag = release(first);
-    expect(noFlag.status).not.toBe(0);
-    expect(noFlag.stderr).toContain("NPM_TOKEN");
-    expect(called(noFlag, "ci-check")).toEqual([]);
+    // The old flag of pass 0 does nothing any more: only a real token in publish counts.
     const flagOnly = release({ ...first, RELEASE_STAGE_TOKEN_SET: "true" });
     expect(called(flagOnly, "ci-check")).toHaveLength(1);
+    expect(flagOnly.outputs.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(flagOnly.status).not.toBe(0);
     expect(flagOnly.stderr).toContain("NPM_TOKEN");
     expect(published(flagOnly)).toEqual([]);
-    const staged = release({ ...first, RELEASE_STAGE_TOKEN_SET: "true" }, undefined, { publishEnv: { NODE_AUTH_TOKEN: SECRET } });
+    const staged = release(first, undefined, { publishEnv: { NODE_AUTH_TOKEN: SECRET } });
     expect(staged.status, staged.stderr).toBe(0);
     expect(published(staged)[0]).toMatch(/^npm stage publish /);
   });

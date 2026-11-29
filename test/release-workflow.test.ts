@@ -73,6 +73,15 @@ describe("release.yml: nothing publishes while a tier is red", () => {
     expect(job("live")).toContain("live_turn_cap: 400");
   });
 
+  it("the gate expects a result for every version each tier call requests (the live override needs one per live version)", () => {
+    const gate = job("gate");
+    for (const id of ["gateway", "ui", "live"]) {
+      const versions = /\n\s+versions: ([^\n]+)\n/.exec(job(id))?.[1];
+      expect(versions, id).toBeTruthy();
+      expect(gate).toContain(`GATE_${id.toUpperCase()}_VERSIONS: ${versions}\n`);
+    }
+  });
+
   it("the gate runs after every tier, even a failed one, and decides with release-gate.mjs from all their results", () => {
     const gate = job("gate");
     expect(gate).toContain("needs: [prepare, gateway, ui, live]");
@@ -99,8 +108,8 @@ describe("release.yml: nothing publishes while a tier is red", () => {
   it("every GATE_ variable the script reads is set by the gate job, and no other", () => {
     const script = read("scripts/release-gate.mjs");
     const read_ = new Set([...script.matchAll(/env\.(GATE_[A-Z0-9_]+)/g)].map((m) => m[1]));
-    // GATE_<TIER>_RESULTS is read through a template.
-    for (const tier of ["GATEWAY", "UI", "LIVE"]) read_.add(`GATE_${tier}_RESULTS`);
+    // GATE_<TIER>_RESULTS and GATE_<TIER>_VERSIONS are read through a template.
+    for (const tier of ["GATEWAY", "UI", "LIVE"]) for (const suffix of ["RESULTS", "VERSIONS"]) read_.add(`GATE_${tier}_${suffix}`);
     const set = new Set([...job("gate").matchAll(/^\s+(GATE_[A-Z0-9_]+):/gm)].map((m) => m[1]));
     expect([...set].sort()).toEqual([...read_].sort());
   });
@@ -144,15 +153,11 @@ describe("release.yml: nothing publishes while a tier is red", () => {
     expect(RELEASE).not.toMatch(/^\s*secrets:\s*inherit/m);
     expect(RELEASE).not.toMatch(/^\s*issues:\s*write/m);
     for (const [id, text] of jobs) {
-      const secrets = [...text.matchAll(/secrets\.[A-Z_]+[^}]*/g)].map((m) => m[0].trim());
+      const secrets = [...text.matchAll(/secrets\.[A-Z0-9_]+[^}]*/g)].map((m) => m[0].trim());
       const writes = [...text.matchAll(/^\s+([a-z-]+): write/gm)].map((m) => m[1]);
       if (id === "publish") {
         expect(secrets.sort()).toEqual(["secrets.CLAWHUB_TOKEN", "secrets.NPM_TOKEN"]);
         expect(writes.sort()).toEqual(["contents", "id-token"]);
-      } else if (id === "prepare") {
-        // Whether NPM_TOKEN is set, never its value.
-        expect(secrets).toEqual(["secrets.NPM_TOKEN != ''"]);
-        expect(writes).toEqual([]);
       } else {
         expect(secrets, id).toEqual([]);
         expect(writes, id).toEqual([]);
@@ -167,5 +172,15 @@ describe("release.yml: nothing publishes while a tier is red", () => {
     for (const input of ["tag", "bump", "dry_run", "live_red_reason", "force_red"]) expect(RELEASE).toContain(`\n      ${input}:\n`);
     expect(RELEASE).toContain("options: [none, gateway, ui, live]");
     expect(RELEASE).toContain("group: release");
+  });
+});
+
+describe("ci.yml: actionlint proves the workflows on every pull request", () => {
+  it("runs the official actionlint image at an exact version, read-only", () => {
+    const ci = jobsOf(read(".github/workflows/ci.yml")).get("actionlint");
+    expect(ci).toBeDefined();
+    expect(ci).toMatch(/uses: docker:\/\/rhysd\/actionlint:\d+\.\d+\.\d+\n/);
+    expect(ci).toMatch(/permissions:\n\s+contents: read\n/);
+    expect(ci).not.toMatch(/secrets\./);
   });
 });

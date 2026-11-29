@@ -34,7 +34,6 @@
 #                     approves, the agent dispatches; see docs/release.md)
 #   RELEASE_FORCE_RED prepare: none (default), gateway, ui, or live; anything but none only on a dry run (release.yml
 #                     makes that tier fail on purpose, to show the gate stops the run)
-#   RELEASE_STAGE_TOKEN_SET  prepare: true when the NPM_TOKEN secret is set (the prepare job gets no secret)
 #   RELEASE_TGZ       publish: the prepared .tgz, or a directory holding exactly one
 #   RELEASE_SHA256    publish: the sha256 prepare printed for it
 #   RELEASE_GATE      publish: the gate's verdict file (gate.json, scripts/release-gate.mjs; gate-notes.md beside it)
@@ -216,12 +215,14 @@ else
   fail "could not read $PACKAGE from npm: $view_err"
 fi
 
-# The prepare job gets no secret: the workflow tells it whether NPM_TOKEN is set, so a first release without it fails here,
-# before the hours of regression tiers, and publish checks the token itself.
-STAGE_TOKEN_SET=false
-if [ -n "$STAGE_TOKEN" ] || { [ "$PHASE" = prepare ] && [ "${RELEASE_STAGE_TOKEN_SET:-}" = true ]; }; then STAGE_TOKEN_SET=true; fi
-if [ "$DRY_RUN" = false ] && [ "$FIRST_RELEASE" = true ] && [ "$STAGE_TOKEN_SET" = false ]; then
-  fail "first release: the NPM_TOKEN secret (stage-only npm token) is not set. See docs/release.md, \"First release\"."
+# The stage-only token is checked where it is used: the prepare job gets no secret and knows nothing of it, so a first
+# release without NPM_TOKEN fails in publish, after the tiers, before any npm or GitHub call.
+if [ "$DRY_RUN" = false ] && [ "$FIRST_RELEASE" = true ]; then
+  if [ "$PHASE" = prepare ]; then
+    echo "First release: the publish job needs the NPM_TOKEN secret (stage-only npm token); it checks for it before staging."
+  elif [ -z "$STAGE_TOKEN" ]; then
+    fail "first release: the NPM_TOKEN secret (stage-only npm token) is not set. See docs/release.md, \"First release\"."
+  fi
 fi
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }

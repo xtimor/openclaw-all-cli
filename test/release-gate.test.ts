@@ -57,6 +57,8 @@ const greenRows = () => ({
   live: [liveRow("2026.10.3", ["min"]), liveRow("2026.11.11", ["latest"])],
 });
 const SUCCESS = { unit: "success", gateway: "success", ui: "success", live: "success" };
+/** The `versions` release.yml gives each tier call (GATE_<TIER>_VERSIONS). */
+const EXPECTED = { gateway: ["min", "extended-stable", "latest"], ui: ["min", "extended-stable", "latest"], live: ["min", "latest"] };
 const base = (over: Record<string, unknown> = {}) => ({
   tag: "v1.2.3",
   version: "1.2.3",
@@ -66,6 +68,7 @@ const base = (over: Record<string, unknown> = {}) => ({
   checksSeconds: 250,
   jobs: { ...SUCCESS },
   rows: greenRows(),
+  expected: EXPECTED,
   reason: "",
   ...over,
 });
@@ -127,7 +130,9 @@ describe("release gate: decide", () => {
     const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows: liveRed() }));
     expect(d.verdict).toBe("fail");
     expect(d.line).toBe("red: T4 live — nothing is published");
-    expect(d.summary).toContain(HISTORY_C);
+    expect(d.summary).toContain(`\`history-continuity.live.test.ts > ${HISTORY_C}\``);
+    // By name only, as in the notes: no failure message.
+    expect(d.summary).not.toContain("session_expired");
     expect(d.summary).toContain("Only the live tier is red. The owner may release despite red");
     expect(d.summary).toContain("`live_red_reason`");
   });
@@ -146,6 +151,10 @@ describe("release gate: decide", () => {
     expect(d.notes).not.toContain("exec-tool");
     expect(d.summary).toContain("**Passed with the owner's override.**");
     expect(d.summary).toContain(`The owner released despite a red live tier. Reason: ${REASON}`);
+    // The summary names the red live tests the same way: no message text.
+    expect(d.summary).toContain(`\`history-continuity.live.test.ts > ${HISTORY_C}\``);
+    expect(d.summary).not.toContain("session_expired");
+    expect(d.summary).not.toContain("expected log to contain");
     expect(d.line).toContain("passed with the owner's override");
   });
 
@@ -171,13 +180,19 @@ describe("release gate: decide", () => {
     expect(d.summary).toContain("| T3 Control UI | 2026.10.3 | min | passed, other tarball |");
   });
 
-  it("a live result of another tarball is red too, and only the override passes it", () => {
-    const rows = greenRows();
-    rows.live[0] = { ...rows.live[0]!, sha256: OTHER };
-    expect(gate.decide(base({ rows })).verdict).toBe("fail");
-    const d = gate.decide(base({ rows, reason: REASON }));
-    expect(d.verdict).toBe("pass");
-    expect(d.notes).toContain("a different tarball was tested");
+  it("a live result of another tarball is red, and the override does not pass it (T4 did not test this tarball)", () => {
+    for (const red of [false, true]) {
+      const rows = liveRed();
+      rows.live[0] = { ...(red ? rows.live[0]! : greenRows().live[0]!), sha256: OTHER };
+      expect(gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows })).verdict).toBe("fail");
+      const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows, reason: REASON }));
+      expect(d.verdict).toBe("fail");
+      expect(d.overridden).toBe(false);
+      expect(d.notes).toBe("");
+      expect(d.summary).toContain("T4 live, no override: OpenClaw 2026.10.3: not a result for the release tarball");
+      expect(d.summary).toContain("the override applies only to named live test failures on this tarball");
+      expect(d.line).toContain("with no override");
+    }
   });
 
   it("missing results: a version with no result, a tier with none, or a job that did not succeed is red", () => {
@@ -196,13 +211,64 @@ describe("release gate: decide", () => {
     expect(gate.decide(base({ jobs: { ...SUCCESS, ui: "cancelled" } })).verdict).toBe("fail");
   });
 
-  it("the live tier that never ran (no key, a ref that is not main): red; the override names what happened", () => {
-    const rows = { ...greenRows(), live: [] };
-    expect(gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows })).verdict).toBe("fail");
-    const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows, reason: REASON }));
-    expect(d.verdict).toBe("pass");
-    expect(d.notes).toContain("the T4 live jobs ended failure; no result");
+  // The live tier did not test the tarball: red with no override, the same as T1 to T3, whatever the owner's reason.
+  const untested: Array<[string, Record<string, string>, Row[], string]> = [
+    // The key check fails before any install: no result file at all.
+    ["no CURSOR_API_KEY (the call failed, no result)", { ...SUCCESS, live: "failure" }, [], "no live result"],
+    // live-ref fails on a ref that is not main or a tag; the live job never starts.
+    ["the live-ref refusal (the call failed, no result)", { ...SUCCESS, live: "failure" }, [], "T4 live, no override: no live result"],
+    // The environment's deployment branches refuse the job: nothing ran.
+    ["an environment refusal (no result)", { ...SUCCESS, live: "failure" }, [], "no live result"],
+    ["a skipped live call", { ...SUCCESS, live: "skipped" }, [], "the live jobs ended skipped, not failed after running"],
+    ["a cancelled live call with a red result", { ...SUCCESS, live: "cancelled" }, [liveRow("2026.10.3", ["min"], true), liveRow("2026.11.11", ["latest"], true)], "the live jobs ended cancelled"],
+    // The tier stopped before its tests (an install failed): regression.yml writes result "error".
+    ["an error result (setup failed)", { ...SUCCESS, live: "failure" }, [liveRow("2026.10.3", ["min"], true), { version: "2026.11.11", tier: "live", result: "error", failed: [], requests: ["latest"] }], "OpenClaw 2026.11.11: the result is error, not a test failure"],
+    ["a requested version with no result", { ...SUCCESS, live: "failure" }, [liveRow("2026.10.3", ["min"], true)], "no live result for the requested OpenClaw latest"],
+    ["a failed result with no failed test", { ...SUCCESS, live: "failure" }, [liveRow("2026.10.3", ["min"], false, { result: "failed" }), liveRow("2026.11.11", ["latest"], true)], "OpenClaw 2026.10.3: failed with no failed test to name"],
+    ["a failed job whose results all passed", { ...SUCCESS, live: "failure" }, greenRows().live, "the live jobs failed with no red test to name"],
+  ];
+  for (const [name, jobs, live, why] of untested) {
+    it(`the live tier did not test the tarball, ${name}: red, and the owner's reason does not help`, () => {
+      const rows = { ...greenRows(), live };
+      expect(gate.decide(base({ jobs, rows })).verdict).toBe("fail");
+      const d = gate.decide(base({ jobs, rows, reason: REASON }));
+      expect(d.verdict).toBe("fail");
+      expect(d.overridden).toBe(false);
+      expect(d.notes).toBe("");
+      expect(d.summary).toContain(why);
+      expect(d.summary).toContain("The release stays red.");
+      // No hint to override what cannot be overridden.
+      expect(gate.decide(base({ jobs, rows })).summary).not.toContain("The owner may release despite red");
+    });
+  }
+
+  it("the live override needs the requested live versions (GATE_LIVE_VERSIONS)", () => {
+    const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows: liveRed(), reason: REASON, expected: { ...EXPECTED, live: [] } }));
+    expect(d.verdict).toBe("fail");
+    expect(d.summary).toContain("the requested live versions are unknown");
+  });
+
+  it("a Gateway or UI tier missing a requested version is red", () => {
+    const rows = greenRows();
+    rows.gateway = rows.gateway.slice(0, 2);
+    const d = gate.decide(base({ rows }));
+    expect(d.verdict).toBe("fail");
+    expect(d.tiers.find((t) => t.id === "gateway")!.problems).toContain("no result for the requested OpenClaw latest");
+  });
+
+  it("no live result at all: the summary says the tokens are unknown", () => {
+    const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows: { ...greenRows(), live: [] } }));
     expect(d.summary).toContain("Cursor tokens unknown (no live result)");
+  });
+
+  it("force_red on the live tier: the override applies on a dry run (its tests ran on this tarball), never on a real run", () => {
+    const forced = () => ({ ...greenRows(), live: greenRows().live.map((r) => ({ ...r, result: "failed", failed: ["force_red: failed on purpose (workflow_dispatch input)"] })) });
+    const dry = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows: forced(), reason: REASON }));
+    expect(dry.verdict).toBe("pass");
+    expect(dry.notes).toContain("- `force_red: failed on purpose (dry run input)`");
+    const real = gate.decide(base({ dryRun: false, jobs: { ...SUCCESS, live: "failure" }, rows: forced(), reason: REASON }));
+    expect(real.verdict).toBe("fail");
+    expect(real.summary).toContain("force_red outside a dry run");
   });
 
   it("no prepared sha256: red", () => {
@@ -219,19 +285,26 @@ describe("release gate: decide", () => {
     expect(d.summary).toContain("Cursor tokens unknown.");
   });
 
-  it("the turn cap and a file that failed outside its tests reach the notes by name", () => {
-    const rows = greenRows();
-    rows.live[0] = liveRow("2026.10.3", ["min"], false, { result: "failed", refusedTurns: 3, turnCap: 400, tests: [], files: [{ file: "mcp-proxy.live.test.ts", result: "failed" }] });
-    const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows, reason: REASON }));
-    expect(d.notes).toContain("- `mcp-proxy.live.test.ts (failed outside its tests)`");
-    expect(d.notes).toContain("- `turn cap 400 reached: 3 turns refused`");
+  it("the turn cap or a file that failed outside its tests: red with no override (not every test ran), named in the summary", () => {
+    const capped = liveRed();
+    capped.live[0] = liveRow("2026.10.3", ["min"], true, { refusedTurns: 3, turnCap: 400 });
+    const c = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows: capped, reason: REASON }));
+    expect(c.verdict).toBe("fail");
+    expect(c.summary).toContain("`turn cap 400 reached: 3 turns refused`");
+    expect(c.summary).toContain("the turn cap refused 3 turns, so not every test ran");
+    const outside = liveRed();
+    outside.live[1] = liveRow("2026.11.11", ["latest"], true, { files: [{ file: "history-continuity.live.test.ts", result: "failed" }, { file: "mcp-proxy.live.test.ts", result: "failed" }] });
+    const o = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows: outside, reason: REASON }));
+    expect(o.verdict).toBe("fail");
+    expect(o.summary).toContain("`mcp-proxy.live.test.ts (failed outside its tests)`");
+    expect(o.summary).toContain("mcp-proxy.live.test.ts failed outside its tests (an import or a hook)");
   });
 
   it("the reason is one line with no HTML comment and at most 500 characters; names are flattened", () => {
     expect(gate.normalizeReason("  first line\nsecond <!-- hidden --> `code`  ")).toBe("first line second hidden 'code'");
     expect(gate.normalizeReason("x".repeat(900))).toHaveLength(500);
     const rows = greenRows();
-    rows.live[0] = liveRow("2026.10.3", ["min"], true, { tests: [{ file: "a.live.test.ts", name: "line\nbreak `tick`", state: "failed" }] });
+    rows.live[0] = liveRow("2026.10.3", ["min"], true, { tests: [{ file: "a.live.test.ts", name: "line\nbreak `tick`", state: "failed" }], files: [{ file: "a.live.test.ts", result: "failed" }] });
     const d = gate.decide(base({ jobs: { ...SUCCESS, live: "failure" }, rows, reason: REASON }));
     expect(d.notes).toContain("- `a.live.test.ts > line break 'tick'`");
   });
@@ -271,6 +344,9 @@ function decideCommand(over: Record<string, string> = {}, rows = greenRows()) {
     GATE_GATEWAY_RESULTS: JSON.stringify(rows.gateway),
     GATE_UI_RESULTS: JSON.stringify(rows.ui),
     GATE_LIVE_RESULTS: JSON.stringify(rows.live),
+    GATE_GATEWAY_VERSIONS: EXPECTED.gateway.join(" "),
+    GATE_UI_VERSIONS: EXPECTED.ui.join(" "),
+    GATE_LIVE_VERSIONS: EXPECTED.live.join(" "),
     GATE_RESULTS_DIR: join(dir, "results"),
     GITHUB_STEP_SUMMARY: join(dir, "summary.md"),
     GITHUB_OUTPUT: join(dir, "output.txt"),
@@ -308,6 +384,16 @@ describe("release gate: the decide command", () => {
     expect(o.status, o.stderr).toBe(0);
     expect(JSON.parse(o.gate)).toMatchObject({ verdict: "pass", overridden: true, reason: REASON });
     expect(o.notes).toContain(`Reason: ${REASON}`);
+    expect(o.summary).not.toContain("session_expired");
+  });
+
+  it("override refused: a live result missing for a version, or with no GATE_LIVE_VERSIONS, is red (exit 1)", () => {
+    const rows = { ...greenRows(), live: [liveRow("2026.10.3", ["min"], true)] };
+    const missing = decideCommand({ GATE_LIVE: "failure", GATE_LIVE_RED_REASON: REASON }, rows);
+    expect(missing.status).toBe(1);
+    expect(JSON.parse(missing.gate).tiers[3].overrideRefusals).toContain("no live result for the requested OpenClaw latest");
+    const unknown = decideCommand({ GATE_LIVE: "failure", GATE_LIVE_RED_REASON: REASON, GATE_LIVE_VERSIONS: "" }, liveRed());
+    expect(unknown.status).toBe(1);
   });
 
   it("no output from a failed call: the result files it uploaded show what failed", () => {
