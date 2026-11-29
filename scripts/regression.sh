@@ -15,7 +15,8 @@
 # never npm, the OpenClaw install or the build): the same setup, then the pinned cursor-agent behind a turn meter and
 # test/live (real Cursor turns, each test up to 3 tries), stopping new turns at --turn-cap (default LIVE_TURN_CAP or
 # 400); its result adds tries, turns and Cursor tokens. Everything lives under .regression/ (gitignored); .spike/ and
-# ~/.openclaw are never read or written. --tgz installs that packed plugin instead of building and packing;
+# ~/.openclaw are never read or written. --tgz installs that packed plugin instead of building and packing (it becomes
+# the one tarball in .regression/pack, where the update scenario finds it);
 # --result writes a JSON summary (version, sha256, passed|failed|error, seconds, failing tests) for CI.
 # resolve: prints the requested versions as JSON, resolved by the same rules and grouped by version, e.g.
 # [{"version":"2026.10.3","requests":["min"]},{"version":"2026.11.10","requests":["latest","beta"]}].
@@ -26,7 +27,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CALLER_DIR="$PWD"
 cd "$ROOT"
 usage() {
-  sed -n '2,21p' "${BASH_SOURCE[0]}" >&2
+  sed -n '2,22p' "${BASH_SOURCE[0]}" >&2
   exit 2
 }
 
@@ -197,7 +198,18 @@ fi
 
 if [ -n "$TGZ" ]; then
   step "Use the packed plugin $TGZ (--tgz: no build, no pack)"
-  TARBALL="$TGZ"
+  # Scenarios that install the run's tarball again (update-path, #80) read it from $PACK_DIR: put that one file there,
+  # so they install exactly the given .tgz (a release's), never an older pack.
+  mkdir -p "$PACK_DIR"
+  if [ "$(cd "$(dirname "$TGZ")" && pwd -P)" != "$(cd "$PACK_DIR" && pwd -P)" ]; then
+    rm -f "$PACK_DIR"/*.tgz
+    cp "$TGZ" "$PACK_DIR/"
+  fi
+  TARBALL="$PACK_DIR/$(basename "$TGZ")"
+  # Any other tarball left there would make that one ambiguous.
+  for other in "$PACK_DIR"/*.tgz; do
+    [ "$other" = "$TARBALL" ] || rm -f "$other"
+  done
 else
   step "Build and pack the plugin ($PACK_DIR)"
   rm -rf "$PACK_DIR"

@@ -1,0 +1,171 @@
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+/**
+ * The job graph of `.github/workflows/release.yml` (epic-regression-gate ticket 4.7): the regression tiers test the one
+ * tarball `prepare` packed, the gate decides from all of them, and only `publish`, on the gate's pass, holds a secret or
+ * a write permission. GitHub runs the workflow only after merge, so this reads its text (no YAML parser in the project):
+ * each job is the block under `jobs:` that starts at a two-space `<id>:` line.
+ */
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
+const RELEASE = read(".github/workflows/release.yml");
+const REGRESSION = read(".github/workflows/regression.yml");
+
+/** The jobs of a workflow: id -> the text of its block. */
+function jobsOf(text: string): Map<string, string> {
+  const lines = text.split("\n");
+  const start = lines.indexOf("jobs:");
+  expect(start).toBeGreaterThan(0);
+  const jobs = new Map<string, string>();
+  let id = "";
+  let block: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    const head = /^ {2}([a-z][\w-]*):\s*$/.exec(line);
+    if (head) {
+      if (id) jobs.set(id, block.join("\n"));
+      id = head[1]!;
+      block = [];
+    } else if (id) block.push(line);
+  }
+  if (id) jobs.set(id, block.join("\n"));
+  return jobs;
+}
+
+const jobs = jobsOf(RELEASE);
+const job = (id: string) => {
+  const text = jobs.get(id);
+  expect(text, `release.yml has a job ${id}`).toBeDefined();
+  return text!;
+};
+
+describe("release.yml: nothing publishes while a tier is red", () => {
+  it("has exactly the jobs prepare, the three tiers, gate, and publish", () => {
+    expect([...jobs.keys()]).toEqual(["prepare", "gateway", "ui", "live", "gate", "publish"]);
+  });
+
+  it("prepare runs the unit checks and packs (release.sh prepare), and uploads that one tarball as release-tgz", () => {
+    const prepare = job("prepare");
+    expect(prepare).toContain("run: scripts/release.sh prepare");
+    expect(prepare).toContain("tgz_artifact: release-tgz");
+    expect(prepare).toMatch(/name: release-tgz\n\s+path: out\/\$\{\{ steps\.prepare\.outputs\.tarball \}\}\n\s+if-no-files-found: error/);
+    for (const output of ["tag", "version", "sha256", "tarball", "dry_run", "checks_seconds"]) {
+      expect(prepare).toContain(`${output}: \${{ steps.prepare.outputs.${output} }}`);
+    }
+    expect(prepare).toContain("RELEASE_FORCE_RED: ${{ github.event_name == 'workflow_dispatch' && inputs.force_red || 'none' }}");
+  });
+
+  it("each tier calls regression.yml on the prepared tarball with the release's versions", () => {
+    const expected = { gateway: ["gateway", "min extended-stable latest"], ui: ["ui", "min extended-stable latest"], live: ["live", "min latest"] } as const;
+    for (const [id, [tier, versions]] of Object.entries(expected)) {
+      const text = job(id);
+      expect(text).toContain("needs: prepare");
+      expect(text).toContain("uses: ./.github/workflows/regression.yml");
+      expect(text).toContain(`tier: ${tier}\n`);
+      expect(text).toContain(`versions: ${versions}\n`);
+      expect(text).toContain("tgz_artifact: ${{ needs.prepare.outputs.tgz_artifact }}");
+      expect(text).toContain(`force_red: \${{ inputs.force_red == '${tier}' }}`);
+      expect(text).toMatch(/permissions:\n\s+contents: read\n/);
+    }
+    expect(job("live")).toContain("live_turn_cap: 400");
+  });
+
+  it("the gate runs after every tier, even a failed one, and decides with release-gate.mjs from all their results", () => {
+    const gate = job("gate");
+    expect(gate).toContain("needs: [prepare, gateway, ui, live]");
+    expect(gate).toContain("if: ${{ !cancelled() }}");
+    expect(gate).toContain("run: node scripts/release-gate.mjs decide");
+    for (const [env, value] of [
+      ["GATE_PREPARE", "needs.prepare.result"],
+      ["GATE_GATEWAY", "needs.gateway.result"],
+      ["GATE_UI", "needs.ui.result"],
+      ["GATE_LIVE", "needs.live.result"],
+      ["GATE_GATEWAY_RESULTS", "needs.gateway.outputs.results"],
+      ["GATE_UI_RESULTS", "needs.ui.outputs.results"],
+      ["GATE_LIVE_RESULTS", "needs.live.outputs.results"],
+      ["GATE_SHA256", "needs.prepare.outputs.sha256"],
+      ["GATE_VERSION", "needs.prepare.outputs.version"],
+    ]) {
+      expect(gate).toContain(`${env}: \${{ ${value} }}`);
+    }
+    // The override reason only from a dispatch (a tag push has no inputs and never overrides).
+    expect(gate).toContain("GATE_LIVE_RED_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.live_red_reason || '' }}");
+    expect(gate).toContain("name: release-gate");
+  });
+
+  it("every GATE_ variable the script reads is set by the gate job, and no other", () => {
+    const script = read("scripts/release-gate.mjs");
+    const read_ = new Set([...script.matchAll(/env\.(GATE_[A-Z0-9_]+)/g)].map((m) => m[1]));
+    // GATE_<TIER>_RESULTS is read through a template.
+    for (const tier of ["GATEWAY", "UI", "LIVE"]) read_.add(`GATE_${tier}_RESULTS`);
+    const set = new Set([...job("gate").matchAll(/^\s+(GATE_[A-Z0-9_]+):/gm)].map((m) => m[1]));
+    expect([...set].sort()).toEqual([...read_].sort());
+  });
+
+  it("the gate reads the result artifacts regression.yml names per tier", () => {
+    const gate = job("gate");
+    expect(REGRESSION).toContain("ARTIFACTS: ${{ inputs.tier == 'ui' && 'regression-ui' || inputs.tier == 'live' && 'regression-live' || 'regression' }}");
+    expect(REGRESSION).toContain("name: ${{ env.ARTIFACTS }}-result-${{ matrix.version }}");
+    for (const [pattern, dir] of [
+      ["regression-result-*", "gateway"],
+      ["regression-ui-result-*", "ui"],
+      ["regression-live-result-*", "live"],
+    ]) {
+      expect(gate).toContain(`pattern: ${pattern}\n          path: \${{ runner.temp }}/results/${dir}`);
+    }
+  });
+
+  it("regression.yml takes what release.yml passes", () => {
+    const call = REGRESSION.slice(REGRESSION.indexOf("workflow_call:"), REGRESSION.indexOf("workflow_dispatch:"));
+    for (const input of ["versions", "tier", "live_turn_cap", "tgz_artifact", "force_red"]) expect(call).toContain(`\n      ${input}:\n`);
+    expect(call).toContain("value: ${{ jobs.summary.outputs.results }}");
+  });
+
+  it("publish runs only on the gate's pass, not on the implicit success() (a live override leaves the live call failed)", () => {
+    const publish = job("publish");
+    expect(publish).toContain("needs: [prepare, gate]");
+    expect(publish).toContain(
+      "if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.gate.result == 'success' && needs.gate.outputs.verdict == 'pass' }}",
+    );
+    expect(publish).toContain("run: scripts/release.sh publish");
+    expect(publish).toContain("name: release-tgz");
+    expect(publish).toContain("name: release-gate");
+    expect(publish).toContain("RELEASE_TAG: ${{ needs.prepare.outputs.tag }}");
+    expect(publish).toContain("DRY_RUN: ${{ needs.prepare.outputs.dry_run }}");
+    expect(publish).toContain("RELEASE_SHA256: ${{ needs.prepare.outputs.sha256 }}");
+    expect(publish).toContain("RELEASE_GATE: ${{ runner.temp }}/release-gate/gate.json");
+    expect(publish).toContain("RELEASE_TGZ: ${{ runner.temp }}/release-tgz");
+  });
+
+  it("only publish holds a secret or a write permission; no secrets: inherit, no issues: write", () => {
+    expect(RELEASE).not.toMatch(/^\s*secrets:\s*inherit/m);
+    expect(RELEASE).not.toMatch(/^\s*issues:\s*write/m);
+    for (const [id, text] of jobs) {
+      const secrets = [...text.matchAll(/secrets\.[A-Z_]+[^}]*/g)].map((m) => m[0].trim());
+      const writes = [...text.matchAll(/^\s+([a-z-]+): write/gm)].map((m) => m[1]);
+      if (id === "publish") {
+        expect(secrets.sort()).toEqual(["secrets.CLAWHUB_TOKEN", "secrets.NPM_TOKEN"]);
+        expect(writes.sort()).toEqual(["contents", "id-token"]);
+      } else if (id === "prepare") {
+        // Whether NPM_TOKEN is set, never its value.
+        expect(secrets).toEqual(["secrets.NPM_TOKEN != ''"]);
+        expect(writes).toEqual([]);
+      } else {
+        expect(secrets, id).toEqual([]);
+        expect(writes, id).toEqual([]);
+      }
+    }
+    // The workflow's own default is read-only.
+    expect(RELEASE).toMatch(/\npermissions:\n {2}contents: read\n/);
+  });
+
+  it("keeps the triggers, the dispatch inputs, and adds the override and force_red inputs", () => {
+    expect(RELEASE).toContain("tags: ['v*']");
+    for (const input of ["tag", "bump", "dry_run", "live_red_reason", "force_red"]) expect(RELEASE).toContain(`\n      ${input}:\n`);
+    expect(RELEASE).toContain("options: [none, gateway, ui, live]");
+    expect(RELEASE).toContain("group: release");
+  });
+});

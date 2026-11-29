@@ -1802,7 +1802,22 @@ describe("source:regression (epic-regression-gate ticket 11)", () => {
     expect(t.regressionComment(5)).toEqual({ op: "comment", body: `${t.UNTRUSTED_REGRESSION_COMMENT}\n<!-- issue-flow:regression:5 -->`, once: "<!-- issue-flow:regression:5 -->" });
     expect(t.regressionEndedComment(5)).toEqual({ op: "comment", body: `${t.ENDED_REGRESSION_COMMENT}\n<!-- issue-flow:regression-ended:5 -->`, once: "<!-- issue-flow:regression-ended:5 -->" });
     expect(JSON.stringify(t.regressionComment(5))).not.toContain("issue-flow:approval:");
-    expect(t.REGRESSION_WORKFLOWS.map((entry) => entry.path)).toEqual([".github/workflows/regression-beta.yml"]);
+    expect(t.REGRESSION_WORKFLOWS.map((entry) => entry.path)).toEqual([".github/workflows/regression-beta.yml", ".github/workflows/release.yml"]);
+  });
+
+  it("the release workflow (ticket 4.7) has its own marker; a marker names only its own workflow's runs", () => {
+    expect(t.regressionRunRef(`<!-- regression-release run=${RUN} -->\nx`)).toEqual({ runId: String(RUN), path: ".github/workflows/release.yml" });
+    for (const body of [`<!-- regression-release run=${RUN} forced -->`, `<!-- regression-release run=${RUN} --> x`, "<!-- regression-release run=abc -->"]) {
+      expect(t.regressionRunRef(body), body).toBeNull();
+    }
+    const releaseBody = `<!-- regression-release run=${RUN} -->\nThe release gate is red.`;
+    // A release run on main, dispatched, is trusted for its own marker.
+    expect(t.regressionRunVerdict(filed(LABELS, BOT, { body: releaseBody }), trustedRun({ path: ".github/workflows/release.yml", event: "workflow_dispatch" }), { repo: REPO })).toBe("trusted");
+    // A beta marker on a release run, or a release marker on a beta run: untrusted.
+    expect(t.regressionRunVerdict(filed(LABELS), trustedRun({ path: ".github/workflows/release.yml" }), { repo: REPO })).toBe("untrusted");
+    expect(t.regressionRunVerdict(filed(LABELS, BOT, { body: releaseBody }), trustedRun(), { repo: REPO })).toBe("untrusted");
+    // A tag push release run is not a schedule or a dispatch: untrusted.
+    expect(t.regressionRunVerdict(filed(LABELS, BOT, { body: releaseBody }), trustedRun({ path: ".github/workflows/release.yml", event: "push" }), { repo: REPO })).toBe("untrusted");
   });
 
   it("regressionRunRef reads only an exact first-line marker; a forced, trailing, quoted, or later-line marker names no run", () => {

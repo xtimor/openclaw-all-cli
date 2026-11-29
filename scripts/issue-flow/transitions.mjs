@@ -76,9 +76,14 @@ export const SOURCE_REGRESSION = "source:regression";
 /**
  * The workflows whose runs may open a trusted regression issue, each with the exact first line of the issue it opens (the run id in it).
  * A run with `force_red` writes `<!-- regression-beta run=<id> forced -->` instead, which matches no entry, so it is never trusted.
- * Ticket 8 adds the release workflow here.
+ * The release workflow runs the regression tiers before every publish (epic-regression-gate ticket 4.7), so its runs are
+ * listed too, with their own marker: a marker names its workflow, and a run of another one never matches it. No job of
+ * release.yml has `issues: write` yet (test/release-workflow.test.ts); ticket 8 files its red scenarios as issues.
  */
-export const REGRESSION_WORKFLOWS = Object.freeze([Object.freeze({ path: ".github/workflows/regression-beta.yml", marker: /^<!-- regression-beta run=(\d{1,20}) -->$/ })]);
+export const REGRESSION_WORKFLOWS = Object.freeze([
+  Object.freeze({ path: ".github/workflows/regression-beta.yml", marker: /^<!-- regression-beta run=(\d{1,20}) -->$/ }),
+  Object.freeze({ path: ".github/workflows/release.yml", marker: /^<!-- regression-release run=(\d{1,20}) -->$/ }),
+]);
 /** The run events that may open one (never `pull_request`, `push`, or anything a branch other than `main` can start). */
 export const REGRESSION_RUN_EVENTS = Object.freeze(["schedule", "workflow_dispatch"]);
 export const REGRESSION_RUN_BRANCH = "main";
