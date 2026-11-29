@@ -7,7 +7,7 @@ A release is a version tag. `.github/workflows/release.yml` runs `scripts/releas
 3. Sets the version from the tag (`package.json` stays `0.0.0` in git; the script restores it).
 4. Runs the same checks as CI (`scripts/ci-check.sh`: the unit tier, T1).
 5. Packs once, prints the sha256 of the `.tgz`, and uploads it as the run's artifact `release-tgz`.
-6. The regression tiers test that `.tgz`: Gateway (T2) and Control UI (T3) on OpenClaw `min`, `extended-stable` and `latest`, live (T4: the real `cursor-agent` and Cursor) on `min` and `latest`. The `gate` job decides and writes one combined summary.
+6. The regression tiers test that `.tgz`: Gateway (T2) and Control UI (T3) on OpenClaw `min`, `extended-stable` and `latest`, live (T4: the real `cursor-agent` and Cursor) on `min` and `latest`. The `gate` job decides and writes one combined summary; on a dispatch from `main` the `issues` job files each red scenario as an issue ([Release loop](#release-loop)).
 7. `publish` (`scripts/release.sh publish`), only when the gate passed: checks the tag and npm again, that the `.tgz` is the prepared one (sha256) with the tag's version, and that the gate passed that sha256; takes the release notes from [`CHANGELOG.md`](../CHANGELOG.md) (see [Changelog](#changelog)): the version's section, else `Unreleased`, else GitHub's generated notes, plus the gate's note when the owner released despite a red live tier.
 8. Publishes that tarball to npmjs.com with provenance (see below), then creates a GitHub release with the same `.tgz` and those notes, then publishes the same `.tgz` to ClawHub and waits until ClawHub's checks publish it (see [ClawHub](#clawhub)).
 
