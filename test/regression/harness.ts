@@ -359,7 +359,8 @@ export async function waitCatalog(port: number, holds: (ids: string[]) => boolea
  * catalog comes from catalog.openclaw.ai, so the list is empty for every provider) cannot show readiness this
  * way: the wait then ends with `catalog: "empty"` and the turns themselves are the check. `emptyMs` defaults to 30 s
  * where the catalog runs offline (`runsOfflineCatalog`; it loads about 12 s after the port opens) and to 5 s where it
- * does not (there the list stays empty however long the wait).
+ * does not (there the list stays empty however long the wait). Then (and with `waitForCatalog: false` too) it waits until
+ * the Gateway has started its sidecars (`waitStartupSidecars`), so the first turn is not refused as sent during startup.
  *
  * Budget: the health wait and the readiness wait take at most `timeoutMs` each, plus one call and a stop, so
  * the whole start stays well under a 300 s hook. `onStarted` gets the stop function as soon as the Gateway
@@ -403,7 +404,15 @@ export async function startRegressionGateway(
       for (const row of before) if (now.get(row.pid)?.args === row.args) killPid(row.pid);
     })());
   options.onStarted?.(stop);
-  if (options.waitForCatalog === false) return { ...gateway, catalog: "skipped", stop, ...(logFile === undefined ? {} : { log: logFile }) };
+  if (options.waitForCatalog === false) {
+    try {
+      await waitStartupSidecars(port, timeoutMs);
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+    return { ...gateway, catalog: "skipped", stop, ...(logFile === undefined ? {} : { log: logFile }) };
+  }
   try {
     const started = Date.now();
     let sawModels = false;
@@ -425,12 +434,39 @@ export async function startRegressionGateway(
       );
     }
     if (requireCatalog && catalog !== "cursor-cli") throw new Error(`OpenClaw ${process.env.OPENCLAW_VERSION} runs the catalog offline, but it never listed cursor-cli.`);
+    await waitStartupSidecars(port, timeoutMs);
     if (catalog === "empty") console.warn(`The Gateway on port ${port} lists no model at all; the turns alone show whether the plugin works.`);
     return { ...gateway, catalog, stop, ...(logFile === undefined ? {} : { log: logFile }) };
   } catch (error) {
     await stop();
     throw error;
   }
+}
+
+/**
+ * Waits while the Gateway's `/readyz` names `startup-sidecars` as failing. Until then OpenClaw refuses `chat.send`,
+ * `agent` and its other startup methods ("chat.send unavailable during gateway startup"); `health` and `models.list`
+ * already answer. On OpenClaw 2026.11.11 that lasts about 5 s after `health` answers, about as long as the empty-catalog
+ * wait, so a loaded machine could send the first turn inside it. An answer without that name (ready, another failing check,
+ * no such route) ends the wait; still pending after `timeoutMs` throws.
+ */
+async function waitStartupSidecars(port: number, timeoutMs: number): Promise<void> {
+  const started = Date.now();
+  let last = "";
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/readyz`, { signal: AbortSignal.timeout(5_000) });
+      last = await response.text();
+      const body: unknown = JSON.parse(last);
+      const failing = (body as { failing?: unknown }).failing;
+      if (!Array.isArray(failing) || !failing.includes("startup-sidecars")) return;
+    } catch {
+      // Not JSON (no such route) is no startup signal; a failed request is tried again.
+      if (last !== "" && !last.trimStart().startsWith("{")) return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`The Gateway on port ${port} was still starting its sidecars after ${timeoutMs} ms. Last /readyz: ${last.slice(0, 300)}`);
 }
 
 /** The Gateway's console log so far (see `startRegressionGateway`'s `logFile`), without color codes; empty when there is none. */
@@ -704,10 +740,10 @@ export type RegressionFile = {
  * The common setup of a scenario file with one Gateway, registered as the describe block's `beforeAll` and `afterAll`:
  * a temp dir `oac-regression-<name>-*`, a chat store in it (`store: false` leaves it out), a fake CLI there with the
  * store and `fakeEnv`, the config `cursor-cli.command` = that fake, `agents.defaults.model.primary` = `cursor-cli/<model>`
- * (default `auto`) and `config`, and a Gateway started with `gateway` options (its console log in `<root>/gateway.log`
- * with `logFile: true`; `gatewayEnv(root)` for its environment). `prepare` runs after the config and before the Gateway
- * starts. `afterAll` stops the Gateway, ends the fake's processes, and removes the temp dir (`finishRegression`). Call it
- * in the describe body; its getters throw before the `beforeAll` ran.
+ * (default `auto`), and a Gateway (its console log in `<root>/gateway.log` with `logFile: true`; `gatewayEnv(root)` for
+ * its environment). `prepare` runs after the config and before the Gateway starts. `afterAll` stops the Gateway, ends
+ * the fake's processes, and removes the temp dir (`finishRegression`). Call it in the describe body; its getters throw
+ * before the `beforeAll` ran.
  */
 export function useRegressionGateway(
   name: string,
@@ -715,9 +751,7 @@ export function useRegressionGateway(
     store?: boolean;
     fakeEnv?: Record<string, string>;
     model?: string;
-    config?: Record<string, unknown>;
     logFile?: boolean;
-    gateway?: Omit<NonNullable<Parameters<typeof startRegressionGateway>[1]>, "logFile" | "onStarted" | "env">;
     gatewayEnv?: (root: string) => Record<string, string>;
     prepare?: (root: string) => void | Promise<void>;
   } = {},
@@ -737,10 +771,9 @@ export function useRegressionGateway(
     const store: Record<string, string> = options.store === false ? {} : { FAKE_CURSOR_STORE: join(root, "store") };
     if (options.store !== false) mkdirSync(join(root, "store"));
     fake = fakeCommand(root, "cursor-agent", { ...store, ...options.fakeEnv });
-    configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": `cursor-cli/${options.model ?? "auto"}`, ...options.config });
+    configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": `cursor-cli/${options.model ?? "auto"}` });
     await options.prepare?.(root);
     gateway = await startRegressionGateway(await freePort(), {
-      ...options.gateway,
       ...(options.logFile ? { logFile: join(root, "gateway.log") } : {}),
       ...(options.gatewayEnv ? { env: options.gatewayEnv(root) } : {}),
       onStarted: (started) => (stop = started),

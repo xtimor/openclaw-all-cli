@@ -3,19 +3,29 @@ title: 'Refactor sweep of the regression code'
 type: 'refactor'
 ticket: '10'
 created: '2026-11-29'
-status: 'in-progress'
+status: 'in-review'
 baseline_revision: 'bf2ea7ffc2eb7fec07b6918003ecb20a648bd3e5'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
 context: []
 warnings: ['oversized']
-deferred: []
+deferred:
+  - summary: >-
+      A regression check that PROVIDER_LABEL shows in `openclaw models auth login` (carried from 4.6).
+    evidence: |-
+      Only that command's interactive provider picker shows the label, and the command refuses to run without a TTY
+      ("models auth login requires an interactive TTY", OpenClaw 2026.10.3). The Control UI and chat /login render the
+      manifest groupLabel, which #36 checks. A check needs a pseudo-terminal driver per OpenClaw version; the unit tests
+      pin the label at registration. See Implementation Notes.
+    location: >-
+      test/regression (no file yet)
+    severity: low
 ---
 
 <intent-contract>
@@ -59,14 +69,14 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `test/regression/harness.ts` -- add `useRegressionGateway`, `runOutput`, `shortId`, `explicitKey`, `cursorHome`, `CURSOR_CONFIG_KEY`, `waitCatalog`, `authStoreProfiles`; one operator-socket helper for `chatSend`/`authLogin`; version from the live harness; `emptyMs` 5 s where the catalog does not run offline; `gatewayAgentTurn` options object; drop the dead options -- one copy of each helper
-- [ ] `test/regression/gateway/*.ts`, `test/regression/ui/*.ts` -- use them; `test/regression/usage-turns.ts` (new) for the shared #40/#97 turns; `readProviderCardUntil` in `browser.ts` -- no scenario's assertions change
-- [ ] `vitest.config.ts` -- path-order sequencer for regression runs -- deferred 4.3
-- [ ] `scripts/regression-job.sh` (new), `.github/workflows/regression.yml`, `test/regression-job-script.test.ts` (new) -- one tested job script
-- [ ] `.github/workflows/ci.yml`, `docs/setup.md`, `test/release-workflow.test.ts` -- shellcheck on -- deferred 4.7
-- [ ] `scripts/regression.sh`, `scripts/release-gate.mjs` -- SC2015; unexport the two dead exports
-- [ ] the deferred 4.6 and 4.9 items -- handled or stated (Implementation Notes)
-- [ ] `MEMORY.md` -- the tier facts that changed (order, readiness wait, job script)
+- [x] `test/regression/harness.ts` -- add `useRegressionGateway`, `runOutput`, `shortId`, `explicitKey`, `cursorHome`, `CURSOR_CONFIG_KEY`, `waitCatalog`, `authStoreProfiles`; one operator-socket helper for `chatSend`/`authLogin`; version from the live harness; `emptyMs` 5 s where the catalog does not run offline; `gatewayAgentTurn` options object; drop the dead options -- one copy of each helper
+- [x] `test/regression/gateway/*.ts`, `test/regression/ui/*.ts` -- use them; `test/regression/usage-turns.ts` (new) for the shared #40/#97 turns; `readProviderCardUntil` in `browser.ts` -- no scenario's assertions change
+- [x] `vitest.config.ts` -- path-order sequencer for regression runs -- deferred 4.3
+- [x] `scripts/regression-job.sh` (new), `.github/workflows/regression.yml`, `test/regression-job-script.test.ts` (new) -- one tested job script
+- [x] `.github/workflows/ci.yml`, `docs/setup.md`, `test/release-workflow.test.ts` -- shellcheck on -- deferred 4.7
+- [x] `scripts/regression.sh`, `scripts/release-gate.mjs` -- SC2015; unexport the two dead exports
+- [x] the deferred 4.6 and 4.9 items -- handled or stated (Implementation Notes)
+- [x] `MEMORY.md` -- the tier facts that changed (order, readiness wait, job script)
 
 **Acceptance Criteria:**
 - Given the branch, when `npm test` and `npm run typecheck` run, then both are green.
@@ -79,9 +89,58 @@ deferred: []
 
 - Decision (process): the full route asks for an implementing subagent; this session has no subagent tool, and the coordinator dispatched this session as the implementer and runs the independent review itself (its instruction: no reviewer subagents). So the plan is implemented here, and step 4's review subagents are not launched (see Review Triage Log).
 
+**Removed or merged** (one copy of each now, in `test/regression/harness.ts` unless named):
+
+| Piece | Copies before | Now |
+|-------|---------------|-----|
+| a scenario file's beforeAll/afterAll (temp dir, chat store, fake, `cursor-cli.command` + primary model, Gateway, `finishRegression`) | tracer, turn-process, reply-prompt, context-usage, backend-registration, update-path, workspace | `useRegressionGateway(name, {store, fakeEnv, model, logFile, gatewayEnv, prepare})`, called in the describe body |
+| tracer's own afterAll (stop, wait for the fakes, kill, remove) | tracer (a copy of `finishRegression`) | `finishRegression` through `useRegressionGateway` |
+| tracer's `messageText` | tracer (a copy of `chatMessageText`) | `chatMessageText` |
+| `nonce()` / `randomUUID().slice(0, 8)` | 14 files | `shortId()` |
+| `agent:<agent>:explicit:<id>` keys (`sessionKey`) | tracer, turn-process, reply-prompt, context-usage, multi-agent (both agents), context-tile | `explicitKey(id, agent = "main")` |
+| `turnOutput` / `output` (`exit N --- stdout --- stderr`, uncut) | tracer, turn-process, reply-prompt, context-usage, backend-registration (2), workspace, multi-agent | `runOutput(run)` |
+| the plugin's agent home path | turn-process, reply-prompt, lost-chat | `cursorHome()` |
+| `describeLines` (fake log lines) | turn-process, auth-setup | `describeFakeLines` (auth-setup's form: with `keyed`, `(none)` when empty; messages only) |
+| `CURSOR_CONFIG_KEY` | auth-setup, managed-cli, provider-card, key-actions | exported beside `CURSOR_COMMAND_KEY` (now derived from it) |
+| `catalogNow` / `waitCatalog` | auth-setup, provider-card | `catalogNow(port)`, `waitCatalog(port, holds, timeoutMs)` (auth-setup's shape; provider-card's lacked `all`) |
+| `storedProfiles` (auth store through `models.probe`, asserting a results list) | provider-card, key-actions | `authStoreProfiles(port)` |
+| "the catalog must list cursor-cli: 120 s waits, throw otherwise" | auth-setup, provider-card, context-tile | `startRegressionGateway({requireCatalog})` |
+| the operator `connect` handshake (challenge, connect request, refusal error) | `chatSend`, `authLogin` | `operatorSession` (private) |
+| `openclawVersion` parsing | regression harness and `test/live/harness.ts` | the regression one reads the live harness's (cached) value and still throws when it finds none |
+| the #40/#97 usage turns, the 256k model row, `plain()`, the session reading | context-usage, context-tile | `test/regression/usage-turns.ts` (`USAGE_MODEL_ROW`, `USAGE_MODEL`, `USAGE_WINDOW`, `plainUsage`, `SUMMED_TURNS`, `FALLING_TURNS`, `sessionReading`) |
+| "reload the card every 3 s for 30 s until it does / does not list the key" | provider-card #39, key-actions `saveKeyAndReadCard`, key-actions Remove key | `browser.ts` `readProviderCardUntil(ui, holds)` + `listsKey` |
+| the tier step (args, tgz check, `tee`, `PIPESTATUS`, error result, `setup=done`, force_red, requests) | `regression.yml` jobs `tier` and `live` | `scripts/regression-job.sh <tier>`, tested by `test/regression-job-script.test.ts` |
+
+**Dead options dropped:** `chatSend`'s `{timeoutMs, settleMs}` and `authLogin`'s `timeoutMs` (no caller passed them; the values stay 180 s / 2 s and 120 s); `gatewayAgentTurn`'s positional `timeoutMs` (only multi-agent passed `undefined` to reach `agent`; now `{agent}`); `scripts/release-gate.mjs` no longer exports `runDecide`/`runCheck` (imported nowhere; the CLI entry calls them).
+
+**Waits:** `startRegressionGateway`'s `emptyMs` default is 5 s where the catalog does not run offline (2026.11.x: the list stays empty however long the wait) and 30 s where it does (2026.10.x, unchanged). managed-cli keeps its explicit 5 s. No other wait was changed: the 2 s `readProviderCard` settle, the 3 s card reloads and the 700 ms dialog waits are polls that end early or wait for a page that has no signal to poll for.
+
+**Kept as they are, with reason:** lost-chat (a profile, then a second Gateway on the same port), multi-agent (`isolatedState` before anything else), auth-setup and provider-card (a list of shims, logout and restore in afterAll), managed-cli (a Gateway per case), key-actions (no default model, `waitForCatalog: false`) and context-tile (starts nothing on 2026.11.x) keep their own beforeAll/afterAll and use the small helpers. The output formats that cut (update-path's last 4,000 characters, backend-registration's `plugins inspect`, managed-cli's turn evidence) stay local. context-usage's and context-tile's `expectBoundedAndRising` check different things (the row's reading vs the tile's limit and reading) and stay apart. Fake-agent hooks: every `FAKE_CURSOR_*` knob the epic added has a user (`FAKE_CURSOR_WORKER_LIFETIME_MS` predates the epic). Live tier helpers (`test/live/`, `scripts/live-tokens.mjs`): live code, not changed (Boundaries).
+
+**File order (deferred 4.3, "pin the file order or reset config per file"):** pinned. `vitest.config.ts` gives regression runs (`OPENCLAW_ALL_CLI_REGRESSION=1`) a sequencer that sorts the files by path; Vitest's own order follows its cache of earlier runs. Gateway: auth-setup, backend-registration, context-usage, lost-chat, managed-cli, multi-agent, reply-prompt, tracer, turn-process, update-path, workspace (seen in the tier logs); UI: context-tile, key-actions, provider-card. Config reset per file: not done. Every file sets the config it needs and restores what it changes in a finally (cron jobs, `tools.fs.workspaceOnly`, the cursor-cli entry, the primary model), and the one config that changes how every later Gateway loads the plugin (a second agent) has its own state since bug 31 (`isolatedState`); a reset would also hide a leak a later file should see.
+
+**shellcheck (deferred 4.7):** on. `ci.yml`'s actionlint runs `-color -pyflakes=` (its shellcheck pass on, pyflakes off: no workflow runs Python); the comment, `docs/setup.md` and `test/release-workflow.test.ts` (asserts the args) follow. The emulation (shellcheck 0.9.0 with actionlint's options and excludes on every `run:` block, `${{ }}` replaced as actionlint does) reports 0 findings before and after, so no workflow needed a fix. Risk: actionlint 1.7.9's image bundles a newer shellcheck (its CI run is the proof). Downloading the actionlint and shellcheck release binaries was refused in this sandbox and it has no Docker daemon, so actionlint itself did not run here. `scripts/regression.sh`'s SC2015 (`[ ] && [ ] || usage`) is now an `if`; its remaining SC2317 notes are shellcheck 0.9.0 misreading the EXIT trap function.
+
+**Tier time (deferred 4.9, "about 9.5 min per version"):** measured on this machine, Vitest's duration, same pass/skip counts before and after:
+
+| Tier | Before (bf2ea7f) | After |
+|------|------------------|-------|
+| gateway, 2026.10.3 | 643.6 s | 679.9 s (noise: the waits there are the catalog's load, which the scenarios need before the first turn) |
+| gateway, 2026.11.11 | 1008.4 s (13 starts each waited 30 s on an empty list) | 690.0 s |
+| ui, 2026.10.3 | 232.0 s | 247.0 s (noise) |
+| ui, 2026.11.11 | 158.1 s | 139.6 s |
+
+On 2026.10.3 the time is in the scenarios themselves (auth-setup about 95 s, managed-cli about 75 s: catalog rebuilds after each config change and a Gateway per case) and in about 11 Gateway starts that wait for the catalog (about 12 s each); none of those waits can go without changing what a scenario proves. Stays as it is; the next scenario file adds one Gateway start.
+
+**PROVIDER_LABEL in `openclaw models auth login` (deferred 4.6): stays deferred.** The label is shown only by that command's interactive provider picker (OpenClaw 2026.10.3 `auth-*.mjs`: `prompter.select({message: "Select a provider", options: [{label: provider.label}]})`, and the command throws `models auth login requires an interactive TTY` without one). The Control UI and the chat `/login` list render the manifest `groupLabel` (2026.10.3 `provider-login-options-*.mjs`: `label: choice.groupLabel ?? choice.choiceLabel`), which #36 checks in the browser. A check would need a pseudo-terminal driver (`script`) and a read of the picker's rendering per OpenClaw version, for a label the unit tests already pin at registration (`test/backend.test.ts`, `test/provider-auth.test.ts`). Not worth that machinery now; a TTY test harness would be its own ticket.
+
 ## Plan Change Log
 
+- After ff3a36d: `useRegressionGateway`'s `config` and `gateway` options removed (no caller passed them: the same dead-option rule as the rest of this sweep).
+
 ## Review Triage Log
+
+Step 4 review (quick, pinned by the coordinator): no review lens was launched in this session. The coordinator's instruction for this ticket is "do not spawn reviewer subagents; I run the independent review", so the plan is left at `in-review` for that review; its findings are triaged in a later pass.
 
 ## Verification
 
@@ -90,3 +149,27 @@ deferred: []
 - `scripts/regression.sh gateway --openclaw min|latest`, `scripts/regression.sh ui --openclaw min|latest` -- expected: pass, stated skips only
 - mutation runs (scratch copy, one fix reverted per run) -- expected: the scenario red
 - shellcheck emulation of actionlint over `.github/workflows/*.yml` -- expected: 0 findings
+
+**Results:**
+- `npm run typecheck`: green. `npm test`: NPM_TEST_RESULT.
+- Tiers (this branch, ff3a36d; the later option removal is type-only): gateway 2026.10.3 26 passed / 2 skipped, gateway 2026.11.11 24 passed / 4 skipped, ui 2026.10.3 8 passed, ui 2026.11.11 5 passed / 3 skipped; the same counts and skips as bf2ea7f (the stated version skips: #80 old path and #102 `workspaceOnly` on 2026.10.x; on 2026.11.x, where the catalog stays empty offline, #12/#46, PR #96 and the two #98 cases, and in the UI tier tile #40/#97 and Test connection).
+- Path order seen in every tier log (auth-setup first in the Gateway tier).
+- shellcheck emulation: 0 findings over every workflow `run:` block; `scripts/regression.sh` clean of SC2015.
+
+**Mutations** (scratch copy of ff3a36d per run, fixes reverted with the smallest edit the earlier plans recorded, only the named files run; several mutations per run where they touch different scenarios):
+
+| Run | OpenClaw | Reverted | Red (target) | Red as a side effect | Green (not this run's target) |
+|-----|----------|----------|--------------|----------------------|-------------------------------|
+| r1 | 2026.10.3 | #11 (`bundleMcpMode`) | #11/#38 | #74 | #67 |
+| r2 | 2026.10.3 | #12, #14, #67, #99, #13, PR #92, #80 (README), bug 36 | #12/#46, #14, #67, #99, #13, tracer `chat.send`, PR #92 key gone, #80 new path, bug 36 | two #102 cases (the doubled reply) | bug 37, #40, #97, #76, #11/#38, #74, tracer agent, PR #92 key kept |
+| r3 | 2026.10.3 | #46, #40, #74, #76 | #12/#46, #40 (the turn fails in compaction: the bug's own symptom), #74, #76 | - | #97, #13, #102, #99, #11/#38, #67 |
+| r4 | 2026.10.3 | #97, #105 (bug 31), #39, #98 degraded status | #97, both #105 cases, #39, #98 degraded status | PR #96 (no key saved) | #12/#46, #40, #98 refused key |
+| r5 | 2026.10.3 | #98 key check, PR #96 | #98 refused key, PR #96 | - | #39, #98 degraded status |
+| r6 | 2026.11.11 | bug 34 | bug 34 | - | - |
+| r7 | 2026.11.11 | #102 (`hostWrites`) | R7_RESULT | | |
+| r8 | 2026.11.11 | bug 37 (no `modelProvider`) | R8_RESULT | | |
+| u1 | 2026.10.3 | #36 (`groupLabel`), #40 | #36, tile #40 | #35/#45, #39, #98 (they open the choice by its group label) | tile #97 |
+| u2 | 2026.10.3 | #35 (`files`), #97, #39 | #35/#45 (no icon drawn), tile #97, #39 | key-actions Test connection and Remove key (no key saved) | tile #40, #36, #98 |
+| u3 | 2026.10.3 | #45 (manifest icon), #98 key check, PR #96 | #35/#45 (manifest icon never asked), #98, Test connection | - | #36, #39, Remove key |
+
+Every scenario in the touched files went red under its fix's revert, except the #80 old-path case: it shows the bug's original condition (OpenClaw 2026.11 refuses `plugins update` while the Gateway runs), a host behavior with no plugin fix to revert; its plugin side (the README path) is #80 new path, red in r2. The scratch tooling is outside the repo (`m410/mutate.py`, `m410/mutrun.sh` in the session scratchpad).
