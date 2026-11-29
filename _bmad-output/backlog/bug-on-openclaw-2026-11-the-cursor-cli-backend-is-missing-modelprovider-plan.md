@@ -3,7 +3,7 @@ title: 'OpenClaw 2026.10.9 and later warn that the cursor-cli backend is missing
 type: 'bugfix'
 ticket: '37'
 created: '2026-11-28'
-status: 'in-review'
+status: done
 baseline_revision: 'fc223f2cf0bc1908cfbcbd98276055bda8874e4f'
 route: 'oneshot'
 route_source: 'auto'

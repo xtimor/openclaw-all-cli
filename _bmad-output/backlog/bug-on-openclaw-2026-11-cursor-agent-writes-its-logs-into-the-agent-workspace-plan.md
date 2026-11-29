@@ -3,7 +3,7 @@ title: "On OpenClaw 2026.11, cursor-agent writes its logs into the agent's works
 type: 'bugfix'
 ticket: '34'
 created: '2026-11-28'
-status: 'in-review'
+status: done
 baseline_revision: '03035c924c96d3bf34733a0e32ec6141f3fc06bd'
 route: 'oneshot'
 route_source: 'auto'
