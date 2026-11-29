@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,9 +6,10 @@ import type { Browser } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { waitFor } from "../../live/harness.ts";
 import {
+  CURSOR_CONFIG_KEY,
   REGRESSION_TIMEOUT_MS,
+  authStoreProfiles,
   configure,
-  cursorCatalog,
   describeRegression,
   fakeCommand,
   finishRegression,
@@ -16,9 +17,11 @@ import {
   gatewayCall,
   readFakeLog,
   runsOfflineCatalog,
+  shortId,
   startRegressionGateway,
   type FakeCommand,
   type RegressionGateway,
+  waitCatalog,
 } from "../harness.ts";
 import {
   GROUP_LABEL,
@@ -28,15 +31,15 @@ import {
   modalText,
   openConnectDialog,
   pollUntil,
+  listsKey,
   readProviderCard,
+  readProviderCardUntil,
   removeKeyButton,
   submitKey,
   withUiPage,
 } from "./browser.ts";
 import { decodePng, samePngPixels } from "./png.ts";
 
-/** The plugin's whole cursor-cli config entry: setting it replaces `command` and drops any `env` a case set. */
-const CURSOR_CONFIG_KEY = "plugins.entries.openclaw-all-cli.config.cursor-cli";
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 /** The packaged icon: what `/__openclaw__/plugin-icon/openclaw-all-cli` must serve (re-encoded by the host: same pixels). */
 const ICON = readFileSync(join(ROOT, "assets", "icon.png"));
@@ -73,7 +76,6 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
     fakes.push(fake);
     return fake;
   };
-  const nonce = () => randomUUID().slice(0, 8);
   const version = () => process.env.OPENCLAW_VERSION ?? "(unknown)";
 
   beforeAll(async () => {
@@ -82,12 +84,7 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
     mkdirSync(join(root, "store"));
     base = shim("cursor-agent");
     configure({ [CURSOR_CONFIG_KEY]: { command: base.command }, "agents.defaults.model.primary": "cursor-cli/auto" });
-    gateway = await startRegressionGateway(await freePort(), {
-      logFile: join(root, "gateway.log"),
-      ...(catalogRuns ? { timeoutMs: 120_000, emptyMs: 120_000 } : {}),
-      onStarted: (stop) => (stopGateway = stop),
-    });
-    if (catalogRuns && gateway.catalog !== "cursor-cli") throw new Error(`OpenClaw ${version()} runs the catalog offline, but it never listed cursor-cli.`);
+    gateway = await startRegressionGateway(await freePort(), { logFile: join(root, "gateway.log"), requireCatalog: catalogRuns, onStarted: (stop) => (stopGateway = stop) });
     browser = await launchBrowser();
   }, REGRESSION_TIMEOUT_MS);
 
@@ -111,25 +108,10 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
   }, 120_000);
 
   const ui = <T>(name: string, check: Parameters<typeof withUiPage<T>>[3]) => withUiPage(browser!, gateway!.port, name, check);
-  /** The auth store's cursor-cli profiles, as Test connection (`models.probe`) sees them: it probes auth-store profiles only. */
-  const storedProfiles = () => {
-    const probed = gatewayCall(gateway!.port, "models.probe", { provider: "cursor-cli", timeoutMs: 60_000 }, 90_000);
-    expect(Array.isArray(probed?.results), `models.probe answered no results list: ${JSON.stringify(probed).slice(0, 1_500)}`).toBe(true);
-    return { ids: (probed.results as Array<{ profileId?: string }>).map((result) => result.profileId), text: JSON.stringify(probed).slice(0, 1_500) };
-  };
-  const waitCatalog = async (holds: (ids: string[]) => boolean, timeoutMs = 60_000) => {
-    const read = () => {
-      const rows = cursorCatalog(gateway!.port);
-      return "error" in rows ? { cursor: [] as string[], error: rows.error } : { cursor: rows.cursor, error: undefined };
-    };
-    let last = read();
-    await waitFor(() => holds((last = read()).cursor) && last.error === undefined, timeoutMs, 2_000);
-    return last;
-  };
   /** Points cursor-cli at the file's logged-in shim again (no key) and, where the catalog runs, waits until it lists again. */
   const restoreBase = async () => {
     configure({ [CURSOR_CONFIG_KEY]: { command: base!.command } });
-    if (catalogRuns) await waitCatalog((ids) => ids.length > 1);
+    if (catalogRuns) await waitCatalog(gateway!.port, (ids) => ids.length > 1);
   };
 
   // #35: OpenClaw drew no plugin icon (the package shipped none); #45: the model setup page showed none for the API key
@@ -226,18 +208,13 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
       try {
         await ui("39-card", async (ui) => {
           await openConnectDialog(ui);
-          const outcome = await submitKey(ui, `regression-dummy-key-${nonce()}`);
+          const outcome = await submitKey(ui, `regression-dummy-key-${shortId()}`);
           const dialogEvidence = await ui.evidence(undefined, `dialog:\n${outcome}`);
           expect(outcome, `the key was not accepted\n${dialogEvidence}`).toMatch(/accepted the key/);
           await closeDialog(ui);
           // The card reads the Gateway's auth status after the dialog: give its snapshot a moment (30 s) to catch up.
-          let card = await readProviderCard(ui);
-          const started = Date.now();
-          while ((!card.present || (await removeKeyButton(card.card).count()) === 0) && Date.now() - started < 30_000) {
-            await ui.page.waitForTimeout(3_000);
-            card = await readProviderCard(ui);
-          }
-          const stored = storedProfiles();
+          const card = await readProviderCardUntil(ui, listsKey);
+          const stored = authStoreProfiles(gateway!.port);
           const evidence = await ui.evidence(
             card.present ? card.card : undefined,
             `auth store (models.probe): ${JSON.stringify(stored.ids)}` +
@@ -264,12 +241,12 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
       const refused = shim("cursor-agent-refused", { FAKE_CURSOR_ABOUT: "invalid" });
       configure({ [CURSOR_CONFIG_KEY]: { command: refused.command } });
       try {
-        if (catalogRuns) await waitCatalog((ids) => ids.length > 1);
+        if (catalogRuns) await waitCatalog(gateway!.port, (ids) => ids.length > 1);
         await ui("98-refused-key", async (ui) => {
           const before = await readProviderCard(ui);
           const logFrom = readFakeLog(refused.log).length;
           await openConnectDialog(ui);
-          const outcome = await submitKey(ui, `regression-dummy-refused-${nonce()}`);
+          const outcome = await submitKey(ui, `regression-dummy-refused-${shortId()}`);
           const checked = readFakeLog(refused.log).slice(logFrom).filter((line) => line.method === "about" && line.keyed === true);
           const evidence = await ui.evidence(undefined, `dialog:\n${outcome}\nkeyed about runs: ${checked.length}`);
           expect(outcome, `the dialog does not say the refused key is invalid and unsaved\n${evidence}`).toMatch(/says the key is invalid\. It was not saved/);
@@ -283,7 +260,7 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
             expect(await removeKeyButton(after.card).count(), `the card offers to remove a key that was refused\n${cardEvidence}`).toBe(0);
           }
           if (catalogRuns) expect(after.text, `the card does not read Not configured\n${cardEvidence}`).toContain("Not configured");
-          const stored = storedProfiles();
+          const stored = authStoreProfiles(gateway!.port);
           expect(stored.ids, `the refused key is in the auth store (models.probe ${stored.text})\n${cardEvidence}`).toEqual([]);
         });
 
@@ -291,10 +268,10 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
         // lists no cursor-cli model (2026.10.x; 2026.11.x runs no provider catalog offline, so its card shows no models anyway).
         if (catalogRuns) {
           const probeFrom = readFakeLog(refused.log).length;
-          configure({ [CURSOR_CONFIG_KEY]: { command: refused.command, env: { CURSOR_API_KEY: `regression-dummy-refused-${nonce()}` } } });
+          configure({ [CURSOR_CONFIG_KEY]: { command: refused.command, env: { CURSOR_API_KEY: `regression-dummy-refused-${shortId()}` } } });
           // The catalog runs again for the changed config and probes the key with `about` first.
           const probed = await waitFor(() => readFakeLog(refused.log).slice(probeFrom).some((line) => line.method === "about" && line.keyed === true), 60_000, 500);
-          const rows = await waitCatalog((ids) => ids.length === 0, 60_000);
+          const rows = await waitCatalog(gateway!.port, (ids) => ids.length === 0, 60_000);
           await ui("98-refused-config-key", async (ui) => {
             // Read once the card's credential line has rendered (or the list has rendered without the card), so the model
             // count below is the one the card settled on.

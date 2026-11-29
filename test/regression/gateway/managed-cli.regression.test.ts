@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { replyLines, waitFor } from "../../live/harness.ts";
 import {
+  CURSOR_CONFIG_KEY,
   REGRESSION_TIMEOUT_MS,
   chatPids,
   configure,
@@ -17,13 +17,11 @@ import {
   linesOf,
   readFakeLog,
   runsOfflineCatalog,
+  shortId,
   startRegressionGateway,
   type FakeCommand,
   type RegressionGateway,
 } from "../harness.ts";
-
-/** The plugin's whole cursor-cli config entry: setting it replaces `command` and `env` at once. */
-const CURSOR_CONFIG_KEY = "plugins.entries.openclaw-all-cli.config.cursor-cli";
 
 // Gateway scenarios for the managed cursor-agent (epic-regression-gate ticket 9, PR #92): a cursor-agent the plugin
 // installed for an API key goes at the next Gateway start once that key is gone, and stays while a key exists. Each
@@ -100,7 +98,7 @@ describeRegression("Gateway scenarios: the managed cursor-agent at a Gateway sta
       // uses it, and a file that runs first in a fresh state has no other file's model setting.
       configure({ [CURSOR_CONFIG_KEY]: { command: launcher }, "agents.defaults.model.primary": "cursor-cli/auto" });
       expect(pluginConfig()?.command, evidence(undefined)).toBe(launcher);
-      await withGateway(`gateway-removed-${randomUUID().slice(0, 8)}.log`, async (gateway) => {
+      await withGateway(`gateway-removed-${shortId()}.log`, async (gateway) => {
         await waitFor(() => removedLines(gateway).length > 0 && !existsSync(managed), 90_000, 500);
         expect(gatewayLog(gateway), evidence(gateway)).toMatch(/http server listening \(.*openclaw-all-cli/);
         expect(removedLines(gateway), evidence(gateway)).toHaveLength(1);
@@ -121,11 +119,11 @@ describeRegression("Gateway scenarios: the managed cursor-agent at a Gateway sta
     async () => {
       placeManagedCli();
       configure({
-        [CURSOR_CONFIG_KEY]: { command: launcher, env: { CURSOR_API_KEY: `regression-dummy-key-${randomUUID().slice(0, 8)}` } },
+        [CURSOR_CONFIG_KEY]: { command: launcher, env: { CURSOR_API_KEY: `regression-dummy-key-${shortId()}` } },
         "agents.defaults.model.primary": "cursor-cli/auto",
       });
       try {
-        await withGateway(`gateway-kept-${randomUUID().slice(0, 8)}.log`, async (gateway) => {
+        await withGateway(`gateway-kept-${shortId()}.log`, async (gateway) => {
           // The sweep runs when the plugin loads; it reads the key first, so with a key it ends there. Positive signals that the
           // plugin loaded with this config and the sweep's moment has passed, before the absence is checked: where the catalog
           // runs offline, its keyed `about` check on the managed CLI at plugin load; on every version, a turn served by the
@@ -134,7 +132,7 @@ describeRegression("Gateway scenarios: the managed cursor-agent at a Gateway sta
             await waitFor(() => readFakeLog(fake!.log).some((line) => line.method === "about" && line.keyed === true), 60_000, 500);
             expect(readFakeLog(fake!.log).some((line) => line.method === "about" && line.keyed === true), evidence(gateway)).toBe(true);
           }
-          const id = randomUUID().slice(0, 8);
+          const id = shortId();
           const logFrom = readFakeLog(fake!.log).length;
           const run = await gatewayAgentTurn(gateway.port, `regression-managed-kept-${id}`, `say:kept${id}`);
           const turnEvidence = `turn: exit ${run.status}\n--- stdout\n${run.stdout.slice(-2_000)}\n--- stderr\n${run.stderr.slice(-2_000)}\n--- ${evidence(gateway)}`;

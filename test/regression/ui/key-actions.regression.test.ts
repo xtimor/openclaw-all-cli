@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +5,9 @@ import type { Browser } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { openclaw } from "../../live/harness.ts";
 import {
+  CURSOR_CONFIG_KEY,
   REGRESSION_TIMEOUT_MS,
+  authStoreProfiles,
   configure,
   describeRegression,
   fakeCommand,
@@ -15,14 +16,23 @@ import {
   gatewayCall,
   readFakeLog,
   runsOfflineCatalog,
+  shortId,
   startRegressionGateway,
   type FakeCommand,
   type RegressionGateway,
 } from "../harness.ts";
-import { closeDialog, launchBrowser, openConnectDialog, pollUntil, readProviderCard, removeKeyButton, submitKey, withUiPage, type UiPage } from "./browser.ts";
-
-/** The plugin's whole cursor-cli config entry. */
-const CURSOR_CONFIG_KEY = "plugins.entries.openclaw-all-cli.config.cursor-cli";
+import {
+  closeDialog,
+  launchBrowser,
+  listsKey,
+  openConnectDialog,
+  pollUntil,
+  readProviderCardUntil,
+  removeKeyButton,
+  submitKey,
+  withUiPage,
+  type UiPage,
+} from "./browser.ts";
 
 // Control UI checks of a saved key's two buttons on the provider card (epic-regression-gate ticket 4.6): Test connection
 // and Remove key. One Gateway for the file, fake-cursor-agent as the CLI, and no default model: so OpenClaw 2026.10.3 does
@@ -69,31 +79,20 @@ describeRegression("Control UI: Test connection and Remove key on the cursor-cli
   }, 120_000);
 
   const ui = <T>(name: string, check: (ui: UiPage) => Promise<T>) => withUiPage(browser!, gateway!.port, name, check);
-  /** The auth store's cursor-cli profiles, as `models.probe` (which probes auth-store profiles only) lists them. */
-  const storedProfiles = () => {
-    const probed = gatewayCall(gateway!.port, "models.probe", { provider: "cursor-cli", timeoutMs: 60_000 }, 90_000);
-    expect(Array.isArray(probed?.results), `models.probe answered no results list: ${JSON.stringify(probed).slice(0, 1_500)}`).toBe(true);
-    return { ids: (probed.results as Array<{ profileId?: string }>).map((result) => result.profileId), text: JSON.stringify(probed).slice(0, 1_500) };
-  };
 
   /**
    * Saves a dummy key through Connect provider in the browser (unless the store has one) and returns the card once it
    * lists the key (its Remove key / Sign out button), or as it reads after 30 s.
    */
   const saveKeyAndReadCard = async (ui: UiPage) => {
-    if (storedProfiles().ids.length === 0) {
+    if (authStoreProfiles(gateway!.port).ids.length === 0) {
       await openConnectDialog(ui);
-      const outcome = await submitKey(ui, `regression-dummy-key-${randomUUID().slice(0, 8)}`);
+      const outcome = await submitKey(ui, `regression-dummy-key-${shortId()}`);
       expect(outcome, `the key was not accepted\n${await ui.evidence(undefined, `dialog:\n${outcome}`)}`).toMatch(/accepted the key/);
       await closeDialog(ui);
     }
-    let card = await readProviderCard(ui);
-    const started = Date.now();
-    while ((!card.present || (await removeKeyButton(card.card).count()) === 0) && Date.now() - started < 30_000) {
-      await ui.page.waitForTimeout(3_000);
-      card = await readProviderCard(ui);
-    }
-    const evidence = await ui.evidence(card.present ? card.card : undefined, `auth store (models.probe): ${storedProfiles().text}`);
+    const card = await readProviderCardUntil(ui, listsKey);
+    const evidence = await ui.evidence(card.present ? card.card : undefined, `auth store (models.probe): ${authStoreProfiles(gateway!.port).text}`);
     expect(card.present, `the Models page draws no cursor-cli card for the saved key\n${evidence}`).toBe(true);
     expect(await removeKeyButton(card.card).count(), `the card does not list the saved key\n${evidence}`).toBeGreaterThan(0);
     return card;
@@ -151,13 +150,8 @@ describeRegression("Control UI: Test connection and Remove key on the cursor-cli
         // 2026.11.x asks first; 2026.10.x removes at once.
         const confirm = ui.page.getByRole("button", { name: "Sign out", exact: true });
         if (await confirm.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await confirm.click();
-        const stored = await pollUntil(async () => storedProfiles(), (value) => value.ids.length === 0, 30_000, 2_000);
-        let current = await readProviderCard(ui);
-        const started = Date.now();
-        while (current.present && (await removeKeyButton(current.card).count()) > 0 && Date.now() - started < 30_000) {
-          await ui.page.waitForTimeout(3_000);
-          current = await readProviderCard(ui);
-        }
+        const stored = await pollUntil(async () => authStoreProfiles(gateway!.port), (value) => value.ids.length === 0, 30_000, 2_000);
+        const current = await readProviderCardUntil(ui, async (card) => !(await listsKey(card)));
         const evidence = await ui.evidence(current.present ? current.card : undefined, `card before Remove key:\n${before}\nauth store (models.probe): ${stored.text}`);
         expect(stored.ids, `the auth store keeps the removed key\n${evidence}`).toEqual([]);
         if (current.present) {

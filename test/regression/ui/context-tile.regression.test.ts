@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,24 +8,21 @@ import {
   REGRESSION_TIMEOUT_MS,
   configure,
   describeRegression,
+  explicitKey,
   fakeCommand,
   finishRegression,
   freePort,
-  gatewayCall,
   runsOfflineCatalog,
+  shortId,
   startRegressionGateway,
   type FakeCommand,
   type RegressionGateway,
 } from "../harness.ts";
+import { FALLING_TURNS, SUMMED_TURNS, USAGE_MODEL, USAGE_MODEL_ROW, USAGE_WINDOW, sessionReading } from "../usage-turns.ts";
 import { launchBrowser, pollUntil, withUiPage, type UiPage } from "./browser.ts";
 
 /** A listing with the 256k model of the Gateway tier's context scenarios (and Auto). */
-const MODELS = [
-  { modelId: "default[]", name: "Auto" },
-  { modelId: "grok-4.7[context=256k,reasoning_effort=high]", name: "Grok 4.7" },
-];
-const USAGE_MODEL = "grok-4.7";
-const USAGE_WINDOW = 256_000;
+const MODELS = [{ modelId: "default[]", name: "Auto" }, USAGE_MODEL_ROW];
 
 /** A number as the tile writes it ("15.3k", "256k", "5.6M", "812"). */
 const tokens = (text: string) => Number(text.replace(/[kKmM]$/, "")) * (/[kK]$/.test(text) ? 1_000 : /[mM]$/.test(text) ? 1_000_000 : 1);
@@ -58,8 +54,7 @@ describeRegression("Control UI: the chat's context tile", () => {
     mkdirSync(join(root, "store"));
     fake = fakeCommand(root, "cursor-agent", { FAKE_CURSOR_STORE: join(root, "store"), FAKE_CURSOR_MODELS: JSON.stringify(MODELS) });
     configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": `cursor-cli/${USAGE_MODEL}` });
-    gateway = await startRegressionGateway(await freePort(), { timeoutMs: 120_000, emptyMs: 120_000, logFile: join(root, "gateway.log"), onStarted: (stop) => (stopGateway = stop) });
-    if (gateway.catalog !== "cursor-cli") throw new Error(`OpenClaw ${version()} runs the catalog offline, but it never listed cursor-cli.`);
+    gateway = await startRegressionGateway(await freePort(), { requireCatalog: true, logFile: join(root, "gateway.log"), onStarted: (stop) => (stopGateway = stop) });
     browser = await launchBrowser();
   }, REGRESSION_TIMEOUT_MS);
 
@@ -71,22 +66,14 @@ describeRegression("Control UI: the chat's context tile", () => {
     }
   }, 120_000);
 
-  /** The session row's context reading (`totalTokens`), which the tile shows, with the row's token fields. */
-  const sessionReading = (key: string) => {
-    const listed = gatewayCall(gateway!.port, "sessions.list", {});
-    const row = ((listed?.sessions ?? []) as Array<Record<string, unknown>>).find((session) => session.key === key);
-    const fields = Object.fromEntries(Object.entries(row ?? {}).filter(([field]) => /token|context/i.test(field)));
-    return { reading: typeof row?.totalTokens === "number" ? row.totalTokens : undefined, fields };
-  };
-
   /**
    * Opens a fresh chat session in the browser and types each turn into the composer; after each reply, reads the
    * tile once it agrees with the session row (within its rounding) or after 30 s. Returns the readings (undefined: no
    * tile) and the evidence of every turn.
    */
   const runTurns = async (ui: UiPage, name: string, usages: Array<Record<string, number>>) => {
-    const tag = randomUUID().slice(0, 8);
-    const key = `agent:main:explicit:regression-ui-${name}-${tag}`;
+    const tag = shortId();
+    const key = explicitKey(`regression-ui-${name}-${tag}`);
     await ui.page.goto(ui.url(`/chat?session=${encodeURIComponent(key)}`), { waitUntil: "load" });
     const composer = ui.page.getByRole("textbox", { name: "Chat composer" });
     await composer.waitFor({ timeout: 30_000 });
@@ -107,7 +94,7 @@ describeRegression("Control UI: the chat's context tile", () => {
       // The tile is read only once the session row holds this turn's usage (its own input and output counts), so a
       // reading still left from the turn before cannot pass for this turn's.
       let row = await pollUntil(
-        async () => sessionReading(key),
+        async () => sessionReading(gateway!.port, key),
         (current) => current.fields.inputTokens === usage.inputTokens && current.fields.outputTokens === usage.outputTokens,
         30_000,
         500,
@@ -117,7 +104,7 @@ describeRegression("Control UI: the chat's context tile", () => {
         `turn ${index + 1}: the session row never took this turn's usage (row ${JSON.stringify(row.fields)})\n${await ui.evidence(undefined, notes.join("\n"))}`,
       ).toEqual([usage.inputTokens, usage.outputTokens]);
       const agrees = (text: string | null) => {
-        row = sessionReading(key);
+        row = sessionReading(gateway!.port, key);
         const shown = parseTile(text);
         if (row.reading === undefined) return shown === undefined;
         return shown !== undefined && Math.abs(shown.used - row.reading) <= Math.max(51, row.reading * 0.01);
@@ -145,24 +132,13 @@ describeRegression("Control UI: the chat's context tile", () => {
     }
   };
 
-  const plain = (input: number, cacheRead: number, output: number) => ({
-    inputTokens: input,
-    cachedReadTokens: cacheRead,
-    outputTokens: output,
-    totalTokens: input + cacheRead + output,
-  });
-
   // #40: a tool-heavy turn's usage, summed over its model requests, showed as the context: "5.6M of 256k".
   it(
     "#40: the context tile never shows more than the model's window after a tool-heavy turn",
     async (ctx) => {
       if (!catalogRuns) ctx.skip(`OpenClaw ${version()} has no model catalog offline, so no session has a context window and the chat draws no tile`);
       await withUiPage(browser!, gateway!.port, "40-context-tile", async (ui) => {
-        const { readings, evidence } = await runTurns(ui, "summed", [
-          plain(5_074, 10_240, 31),
-          { inputTokens: 100_000, cachedReadTokens: 5_400_000, outputTokens: 86_800, totalTokens: 5_586_800 },
-          plain(5_200, 10_400, 40),
-        ]);
+        const { readings, evidence } = await runTurns(ui, "summed", SUMMED_TURNS);
         await expectBoundedAndRising(ui, readings, evidence);
       });
     },
@@ -175,11 +151,7 @@ describeRegression("Control UI: the chat's context tile", () => {
     async (ctx) => {
       if (!catalogRuns) ctx.skip(`OpenClaw ${version()} has no model catalog offline, so no session has a context window and the chat draws no tile`);
       await withUiPage(browser!, gateway!.port, "97-context-tile", async (ui) => {
-        const { readings, evidence } = await runTurns(ui, "falling", [
-          plain(5_074, 10_240, 31),
-          { inputTokens: 10_000, cachedReadTokens: 90_000, outputTokens: 900, totalTokens: 100_900 },
-          plain(5_300, 10_500, 50),
-        ]);
+        const { readings, evidence } = await runTurns(ui, "falling", FALLING_TURNS);
         await expectBoundedAndRising(ui, readings, evidence);
       });
     },

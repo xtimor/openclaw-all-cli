@@ -206,39 +206,7 @@ jobs:
           TIER: ${{ inputs.tier }}
           TGZ_DIR: ${{ inputs.tgz_artifact && format('{0}/regression-tgz', runner.temp) || '' }}
           FORCE_RED: ${{ inputs.force_red }}
-        run: |
-          mkdir -p .regression/logs
-          args=("$TIER" --openclaw "$OPENCLAW" --result "$RESULT")
-          if [ -n "$TGZ_DIR" ]; then
-            shopt -s nullglob
-            tgz=("$TGZ_DIR"/*.tgz)
-            if [ "${#tgz[@]}" -ne 1 ]; then
-              echo "::error title=Regression tgz::the artifact must hold exactly one .tgz, found ${#tgz[@]}"
-              exit 1
-            fi
-            args+=(--tgz "${tgz[0]}")
-          fi
-          # The script's own exit code, not tee's, with or without pipefail.
-          set +e
-          scripts/regression.sh "${args[@]}" 2>&1 | tee .regression/logs/tier.log
-          status="${PIPESTATUS[0]}"
-          set -e
-          if [ ! -f "$RESULT" ]; then
-            jq -n --arg v "$OPENCLAW" '{version: $v, result: "error", failed: []}' >"$RESULT"
-          fi
-          # passed or failed: the tier ran, so Node and OpenClaw are complete and worth caching.
-          if jq -e '.result == "passed" or .result == "failed"' "$RESULT" >/dev/null; then
-            echo "setup=done" >>"$GITHUB_OUTPUT"
-          fi
-          if [ "$FORCE_RED" = true ]; then
-            echo "::warning title=Regression::force_red: this version fails on purpose"
-            jq '.result = "failed" | .failed += ["force_red: failed on purpose (workflow_dispatch input)"]' "$RESULT" >"$RESULT.tmp"
-            mv "$RESULT.tmp" "$RESULT"
-            status=1
-          fi
-          jq --arg r "$REQUESTS" '.requests = ($r | split(", "))' "$RESULT" >"$RESULT.tmp"
-          mv "$RESULT.tmp" "$RESULT"
-          exit "$status"
+        run: scripts/regression-job.sh "$TIER"
       - if: always() && steps.tier.outputs.setup == 'done' && steps.cache-tested.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -377,37 +345,7 @@ jobs:
           TURN_CAP: ${{ inputs.live_turn_cap }}
           TGZ_DIR: ${{ inputs.tgz_artifact && format('{0}/regression-tgz', runner.temp) || '' }}
           FORCE_RED: ${{ inputs.force_red }}
-        run: |
-          mkdir -p .regression/logs
-          args=(live --openclaw "$OPENCLAW" --result "$RESULT" --turn-cap "${TURN_CAP:-400}")
-          if [ -n "$TGZ_DIR" ]; then
-            shopt -s nullglob
-            tgz=("$TGZ_DIR"/*.tgz)
-            if [ "${#tgz[@]}" -ne 1 ]; then
-              echo "::error title=Regression tgz::the artifact must hold exactly one .tgz, found ${#tgz[@]}"
-              exit 1
-            fi
-            args+=(--tgz "${tgz[0]}")
-          fi
-          set +e
-          scripts/regression.sh "${args[@]}" 2>&1 | tee .regression/logs/tier.log
-          status="${PIPESTATUS[0]}"
-          set -e
-          if [ ! -f "$RESULT" ]; then
-            jq -n --arg v "$OPENCLAW" '{version: $v, tier: "live", result: "error", failed: []}' >"$RESULT"
-          fi
-          if jq -e '.result == "passed" or .result == "failed"' "$RESULT" >/dev/null; then
-            echo "setup=done" >>"$GITHUB_OUTPUT"
-          fi
-          if [ "$FORCE_RED" = true ]; then
-            echo "::warning title=Regression::force_red: this version fails on purpose"
-            jq '.result = "failed" | .failed += ["force_red: failed on purpose (workflow_dispatch input)"]' "$RESULT" >"$RESULT.tmp"
-            mv "$RESULT.tmp" "$RESULT"
-            status=1
-          fi
-          jq --arg r "$REQUESTS" '.requests = ($r | split(", "))' "$RESULT" >"$RESULT.tmp"
-          mv "$RESULT.tmp" "$RESULT"
-          exit "$status"
+        run: scripts/regression-job.sh live
       - if: always() && steps.tier.outputs.setup == 'done' && steps.cache-tested.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

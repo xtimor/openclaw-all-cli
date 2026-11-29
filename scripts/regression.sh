@@ -66,7 +66,7 @@ else
   while [ $# -gt 0 ]; do
     case "$1" in
       --openclaw | --tgz | --result | --turn-cap)
-        [ $# -ge 2 ] && [ -n "$2" ] || usage
+        if [ $# -lt 2 ] || [ -z "$2" ]; then usage; fi
         case "$1" in
           --openclaw) requested="$2" ;;
           --tgz) TGZ="$(absolute "$2")" ;;

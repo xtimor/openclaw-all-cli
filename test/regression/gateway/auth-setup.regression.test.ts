@@ -1,15 +1,16 @@
-import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { waitFor } from "../../live/harness.ts";
 import {
+  CURSOR_CONFIG_KEY,
   REGRESSION_TIMEOUT_MS,
   authLogin,
+  catalogNow,
   chatPids,
   configure,
-  cursorCatalog,
+  describeFakeLines,
   describeRegression,
   fakeCommand,
   finishRegression,
@@ -20,14 +21,13 @@ import {
   promptText,
   readFakeLog,
   runsOfflineCatalog,
+  shortId,
   startRegressionGateway,
   type FakeCommand,
   type FakeLogEntry,
   type RegressionGateway,
+  waitCatalog,
 } from "../harness.ts";
-
-/** The plugin's whole cursor-cli config entry: setting it replaces `command` and drops any `env` key a case set. */
-const CURSOR_CONFIG_KEY = "plugins.entries.openclaw-all-cli.config.cursor-cli";
 
 /** Cursor's refusal of a key as a failed turn's one reply chunk; the plugin reads it as `auth`. */
 const REFUSED_TURN = "\n\nError: NonRetriableError: [unauthenticated] Invalid API key";
@@ -66,12 +66,7 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
     configure({ [CURSOR_CONFIG_KEY]: { command: base.command }, "agents.defaults.model.primary": "cursor-cli/auto" });
     // Where the catalog runs offline (decided by version, not by what the start saw), the readiness wait must end on the
     // catalog's cursor-cli rows: an empty list for as long as the whole wait fails the start instead of skipping the cases.
-    gateway = await startRegressionGateway(await freePort(), {
-      logFile: join(root, "gateway.log"),
-      ...(catalogRuns ? { timeoutMs: 120_000, emptyMs: 120_000 } : {}),
-      onStarted: (stop) => (stopGateway = stop),
-    });
-    if (catalogRuns && gateway.catalog !== "cursor-cli") throw new Error(`OpenClaw ${process.env.OPENCLAW_VERSION} runs the catalog offline, but it never listed cursor-cli.`);
+    gateway = await startRegressionGateway(await freePort(), { logFile: join(root, "gateway.log"), requireCatalog: catalogRuns, onStarted: (stop) => (stopGateway = stop) });
   }, REGRESSION_TIMEOUT_MS);
 
   afterAll(async () => {
@@ -89,13 +84,8 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
     }
   }, 120_000);
 
-  const nonce = () => randomUUID().slice(0, 8);
   const skipReason = () =>
     `OpenClaw ${process.env.OPENCLAW_VERSION} runs no provider catalog offline (models.list is empty for every provider), so the catalog cannot show cursor-cli's auth and models.probe answers "format" without starting the CLI`;
-  const describeLines = (lines: readonly FakeLogEntry[]) =>
-    lines
-      .map((line) => `${line.method ?? line.event}${line.params?.sessionId ? ` ${line.params.sessionId}` : ""}${line.pid ? ` pid=${line.pid}` : ""}${line.keyed === undefined ? "" : ` keyed=${String(line.keyed)}`}`)
-      .join("\n") || "(none)";
   /** `models.authStatus`: the cursor-cli entry (profiles the auth store holds for it) and its Connect provider options. */
   const authStatus = () => {
     const status = gatewayCall(gateway!.port, "models.authStatus", {});
@@ -110,21 +100,12 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
     expect(option?.id, `models.authStatus offers no cursor-cli API key option: ${text}`).toBeTypeOf("string");
     return option.id as string;
   };
-  const catalogNow = () => {
-    const rows = cursorCatalog(gateway!.port);
-    return "error" in rows ? { cursor: [] as string[], all: -1, error: rows.error } : { ...rows, error: undefined };
-  };
-  const waitCatalog = async (holds: (ids: string[]) => boolean, timeoutMs = 60_000) => {
-    let last = catalogNow();
-    await waitFor(() => holds((last = catalogNow()).cursor) && last.error === undefined, timeoutMs, 2_000);
-    return last;
-  };
   const probe = () => gatewayCall(gateway!.port, "models.probe", { provider: "cursor-cli", timeoutMs: 60_000 }, 90_000);
   const logout = () => gatewayCall(gateway!.port, "models.authLogout", { provider: "cursor-cli" });
   /** Points cursor-cli at the file's logged-in shim again (no key) and waits until the catalog lists it again. */
   const restoreBase = async () => {
     configure({ [CURSOR_CONFIG_KEY]: { command: base!.command } });
-    if (catalogRuns) await waitCatalog((ids) => ids.length > 1);
+    if (catalogRuns) await waitCatalog(gateway!.port, (ids) => ids.length > 1);
   };
 
   // #39: the provider card read "Not configured" although the cursor-agent login worked. The host limit is documented
@@ -136,21 +117,21 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
       const before = authStatus();
       expect(before.provider?.profiles ?? [], `a cursor-cli profile exists before any key was saved: ${before.text}`).toEqual([]);
       if (catalogRuns) {
-        const rows = catalogNow();
+        const rows = catalogNow(gateway!.port);
         // The login counts: the catalog holds the CLI's own listing (five models), not the one default row it falls back to.
         expect(rows.cursor, `models.list cursor-cli rows with only the CLI login: ${JSON.stringify(rows)}`).toHaveLength(5);
         expect(rows.cursor, JSON.stringify(rows)).toContain("auto");
         // What it counted is the CLI's own login: `status` ran, and no key reached it.
         const probes = readFakeLog(base!.log).filter((line) => line.method === "status");
-        expect(probes.length, `the login probe never ran \`status\`:\n${describeLines(readFakeLog(base!.log))}`).toBeGreaterThan(0);
-        expect(probes.filter((line) => line.keyed === true), `a key reached the login probe:\n${describeLines(probes)}`).toEqual([]);
+        expect(probes.length, `the login probe never ran \`status\`:\n${describeFakeLines(readFakeLog(base!.log))}`).toBeGreaterThan(0);
+        expect(probes.filter((line) => line.keyed === true), `a key reached the login probe:\n${describeFakeLines(probes)}`).toEqual([]);
       }
 
-      const key = `regression-dummy-key-${nonce()}`;
+      const key = `regression-dummy-key-${shortId()}`;
       const logFrom = readFakeLog(base!.log).length;
       try {
         const login = await authLogin(gateway!.port, apiKeyChoice(), key);
-        const evidence = `models.authLogin: ${JSON.stringify(login).slice(0, 3_000)}\n--- fake log:\n${describeLines(readFakeLog(base!.log).slice(logFrom))}`;
+        const evidence = `models.authLogin: ${JSON.stringify(login).slice(0, 3_000)}\n--- fake log:\n${describeFakeLines(readFakeLog(base!.log).slice(logFrom))}`;
         expect(login.start?.ok, evidence).toBe(true);
         expect(login.steps.map((step) => step.type), evidence).toContain("text");
         expect(login.steps.find((step) => step.type === "text")?.sensitive, evidence).toBe(true);
@@ -182,13 +163,13 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
     "PR #96: Test connection (models.probe) with a saved key runs one text-only turn through the plugin and is ok; a refused turn is reported as auth, not a timeout",
     async (ctx) => {
       if (!catalogRuns) ctx.skip(skipReason());
-      const login = await authLogin(gateway!.port, apiKeyChoice(), `regression-dummy-key-${nonce()}`);
+      const login = await authLogin(gateway!.port, apiKeyChoice(), `regression-dummy-key-${shortId()}`);
       try {
         expect(login.final?.status, JSON.stringify(login).slice(0, 3_000)).toBe("done");
         const logFrom = readFakeLog(base!.log).length;
         const ok = probe();
         const lines = readFakeLog(base!.log).slice(logFrom);
-        const evidence = `models.probe: ${JSON.stringify(ok)}\n--- fake log:\n${describeLines(lines)}`;
+        const evidence = `models.probe: ${JSON.stringify(ok)}\n--- fake log:\n${describeFakeLines(lines)}`;
         expect(ok?.status, evidence).toBe("ok");
         expect(ok?.results?.[0]?.profileId, evidence).toBe("cursor-cli:default");
         // One prompt, on a process of its own: a side question (no MCP server, `ask` mode) with text blocks only.
@@ -210,11 +191,11 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
         configure({ [CURSOR_CONFIG_KEY]: { command: failing.command } });
         // The probe needs its model in the catalog, which the config change rebuilds: wait until the new command listed it.
         await waitFor(() => readFakeLog(failing.log).some((line) => line.method === "session/new"), 60_000, 500);
-        const relisted = await waitCatalog((ids) => ids.length > 1);
+        const relisted = await waitCatalog(gateway!.port, (ids) => ids.length > 1);
         expect(relisted.cursor.length, `the catalog did not list again on the failing command: ${JSON.stringify(relisted)}`).toBeGreaterThan(1);
         const refused = probe();
         const failed = readFakeLog(failing.log);
-        const failEvidence = `models.probe: ${JSON.stringify(refused)}\n--- failing fake log:\n${describeLines(failed)}`;
+        const failEvidence = `models.probe: ${JSON.stringify(refused)}\n--- failing fake log:\n${describeFakeLines(failed)}`;
         expect(failed.filter((line) => line.method === "session/prompt"), failEvidence).toHaveLength(1);
         expect(refused?.status, failEvidence).not.toBe("ok");
         expect(refused?.status, failEvidence).not.toBe("timeout");
@@ -239,23 +220,23 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
     probed: (line: FakeLogEntry) => boolean,
     alsoCheck?: () => Promise<void>,
   ) => {
-    const catalogBefore = await waitCatalog((ids) => ids.length > 1);
+    const catalogBefore = await waitCatalog(gateway!.port, (ids) => ids.length > 1);
     expect(catalogBefore.cursor.length, `the CLI login did not list the catalog before the case: ${JSON.stringify(catalogBefore)}`).toBeGreaterThan(1);
     configure({ [CURSOR_CONFIG_KEY]: { command: fake.command, ...(env ? { env } : {}) } });
     try {
-      const evidence = () => `models.list: ${JSON.stringify(catalogNow())}\n--- fake log:\n${describeLines(readFakeLog(fake.log))}`;
+      const evidence = () => `models.list: ${JSON.stringify(catalogNow(gateway!.port))}\n--- fake log:\n${describeFakeLines(readFakeLog(fake.log))}`;
       // 1. The catalog runs again for the new command (a config change) and probes its login first.
       await waitFor(() => readFakeLog(fake.log).some(probed), 60_000, 500);
       expect(readFakeLog(fake.log).some(probed), `the plugin never ran the expected login probe on the new command\n${evidence()}`).toBe(true);
       // 2. That catalog run ended in its unauthenticated form, which this OpenClaw does not list (no cursor-cli row) ...
-      const after = await waitCatalog((ids) => ids.length === 0, 60_000);
+      const after = await waitCatalog(gateway!.port, (ids) => ids.length === 0, 60_000);
       expect(after.cursor, evidence()).toEqual([]);
       // 3. ... and every process the shim started has exited, so a model listing (which starts right after a probe that said
       // "available") would be in the log by now: none ran on the credential.
       await waitFor(() => liveFakes(fake).length === 0, 30_000, 500);
       expect(liveFakes(fake), `shim processes still running\n${evidence()}`).toEqual([]);
       expect(readFakeLog(fake.log).filter((line) => line.method === "initialize" || line.method === "session/new"), evidence()).toEqual([]);
-      expect(catalogNow().cursor, evidence()).toEqual([]);
+      expect(catalogNow(gateway!.port).cursor, evidence()).toEqual([]);
       await alsoCheck?.();
       return readFakeLog(fake.log);
     } finally {
@@ -275,9 +256,9 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
       // What is checked instead is that refusal: the save fails, and `models.probe` then has no profile to probe.
       const refusedSave = async () => {
         try {
-          const login = await authLogin(gateway!.port, apiKeyChoice(), `regression-dummy-refused-${nonce()}`);
+          const login = await authLogin(gateway!.port, apiKeyChoice(), `regression-dummy-refused-${shortId()}`);
           const probed = probe();
-          const evidence = `models.authLogin: ${JSON.stringify(login).slice(0, 3_000)}\n--- models.probe: ${JSON.stringify(probed)}\n--- fake log:\n${describeLines(readFakeLog(refused.log))}`;
+          const evidence = `models.authLogin: ${JSON.stringify(login).slice(0, 3_000)}\n--- models.probe: ${JSON.stringify(probed)}\n--- fake log:\n${describeFakeLines(readFakeLog(refused.log))}`;
           expect(login.final?.status, evidence).toBe("error");
           expect(String(login.final?.error ?? ""), evidence).toMatch(/says the key is invalid\. It was not saved/);
           expect(probed?.results ?? [], evidence).toEqual([]);
@@ -288,13 +269,13 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
       };
       const lines = await expectNoLogin(
         refused,
-        { CURSOR_API_KEY: `regression-dummy-refused-${nonce()}` },
+        { CURSOR_API_KEY: `regression-dummy-refused-${shortId()}` },
         (line) => line.method === "about" && line.keyed === true,
         refusedSave,
       );
       // The key was checked, never trusted: `about` with the key, and no `status` read it as a login.
-      expect(lines.filter((line) => line.method === "about" && line.keyed === true).length, describeLines(lines)).toBeGreaterThan(0);
-      expect(lines.filter((line) => line.method === "status" && line.keyed === true), describeLines(lines)).toEqual([]);
+      expect(lines.filter((line) => line.method === "about" && line.keyed === true).length, describeFakeLines(lines)).toBeGreaterThan(0);
+      expect(lines.filter((line) => line.method === "status" && line.keyed === true), describeFakeLines(lines)).toEqual([]);
     },
     REGRESSION_TIMEOUT_MS,
   );
@@ -307,8 +288,8 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
       if (!catalogRuns) ctx.skip(skipReason());
       const degraded = shim("cursor-agent-degraded", { FAKE_CURSOR_STATUS_TEXT: DEGRADED_STATUS });
       const lines = await expectNoLogin(degraded, undefined, (line) => line.method === "status" && line.keyed === false);
-      expect(lines.filter((line) => line.method === "status" && line.keyed === false).length, describeLines(lines)).toBeGreaterThan(0);
-      expect(lines.filter((line) => line.method === "about"), describeLines(lines)).toEqual([]);
+      expect(lines.filter((line) => line.method === "status" && line.keyed === false).length, describeFakeLines(lines)).toBeGreaterThan(0);
+      expect(lines.filter((line) => line.method === "about"), describeFakeLines(lines)).toEqual([]);
     },
     REGRESSION_TIMEOUT_MS,
   );

@@ -184,4 +184,10 @@ describe("ci.yml: actionlint proves the workflows on every pull request", () => 
     expect(ci).toMatch(/permissions:\n\s+contents: read\n/);
     expect(ci).not.toMatch(/secrets\./);
   });
+
+  it("keeps its shellcheck pass on, so the bash of every run: block is linted (ticket 4.10)", () => {
+    const ci = jobsOf(read(".github/workflows/ci.yml")).get("actionlint") ?? "";
+    expect(ci).toMatch(/args: -color -pyflakes=\n/);
+    expect(ci).not.toContain("-shellcheck=");
+  });
 });

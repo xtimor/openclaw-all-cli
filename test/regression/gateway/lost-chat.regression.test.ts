@@ -1,12 +1,12 @@
-import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { ISOLATED_STATE_DIR, openclaw, openclawAsync } from "../../live/harness.ts";
+import { openclaw, openclawAsync } from "../../live/harness.ts";
 import {
   CURSOR_COMMAND_KEY,
   REGRESSION_TIMEOUT_MS,
+  cursorHome,
   configure,
   describeRegression,
   fakeCommand,
@@ -14,6 +14,7 @@ import {
   freePort,
   gatewayLog,
   readFakeLog,
+  shortId,
   startRegressionGateway,
   type FakeCommand,
   type RegressionGateway,
@@ -67,7 +68,7 @@ describeRegression("Gateway scenarios: a lost Cursor chat (P15)", () => {
   it(
     "bug 36: a resume of a chat the CLI lost fails as session_expired with no ACP process, no session/load, and no live session registered with the host",
     async () => {
-      const id = randomUUID().slice(0, 8);
+      const id = shortId();
       const key = `agent:main:regression-lost-${id}`;
       const fact = `FACT-${id}`;
       const first = await turn(key, `say:ok-${id} remember ${fact}`);
@@ -80,7 +81,7 @@ describeRegression("Gateway scenarios: a lost Cursor chat (P15)", () => {
       expect(lost).toHaveLength(1);
       const chatId = lost[0]!.replace(/\.json$/, "");
       rmSync(join(store, lost[0]!));
-      rmSync(join(ISOLATED_STATE_DIR, "agents", "main", "agent", "openclaw-all-cli", "cursor-cli", "acp-sessions", chatId), { recursive: true, force: true });
+      rmSync(join(cursorHome(), "acp-sessions", chatId), { recursive: true, force: true });
       await start();
 
       const from = readFakeLog(fake!.log).length;

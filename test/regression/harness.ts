@@ -1,10 +1,20 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { describe } from "vitest";
+import { afterAll, beforeAll, describe, expect } from "vitest";
 import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
-import { openclaw, openclawAsync, startGateway, waitFor, type OpenClawResult, type TestGateway } from "../live/harness.ts";
+import {
+  openclaw,
+  openclawAsync,
+  openclawVersion as isolatedOpenclawVersion,
+  startGateway,
+  waitFor,
+  type OpenClawResult,
+  type TestGateway,
+} from "../live/harness.ts";
 
 /**
  * The Gateway regression tier (epic-regression-gate): the packed plugin in a fresh OpenClaw of a chosen
@@ -17,8 +27,11 @@ export const REGRESSION = process.env.OPENCLAW_ALL_CLI_REGRESSION === "1";
 /** Per-test timeout: a Gateway start, the plugin's catalog load, and a few fake turns. */
 export const REGRESSION_TIMEOUT_MS = 300_000;
 
+/** The plugin's whole cursor-cli config entry: setting it replaces `command` and drops any `env` a case set. */
+export const CURSOR_CONFIG_KEY = "plugins.entries.openclaw-all-cli.config.cursor-cli";
+
 /** The plugin's config key for the CLI command. */
-export const CURSOR_COMMAND_KEY = "plugins.entries.openclaw-all-cli.config.cursor-cli.command";
+export const CURSOR_COMMAND_KEY = `${CURSOR_CONFIG_KEY}.command`;
 
 /**
  * `describe` when the tier is enabled, `describe.skip` otherwise. Enabled, it refuses to run against any
@@ -35,14 +48,14 @@ function guardedDescribe(): typeof describe {
 }
 
 /**
- * The OpenClaw version under test as `[year, month, patch]`: `OPENCLAW_VERSION` (scripts/regression.sh exports it), else
- * what `openclaw --version` prints.
+ * The OpenClaw version under test as `[year, month, patch]`: the live harness's reading (`OPENCLAW_VERSION`, which
+ * scripts/regression.sh exports, else `openclaw --version`). Throws where that reading found no version, so no check
+ * runs on a guessed one.
  */
 export function openclawVersion(): [number, number, number] {
-  const text = process.env.OPENCLAW_VERSION?.trim() || openclaw(["--version"], { timeoutMs: 60_000 }).stdout;
-  const match = /\b(\d{4})\.(\d{1,2})\.(\d{1,3})\b/.exec(text);
-  if (!match) throw new Error(`Cannot tell the OpenClaw version from '${text.slice(0, 200)}'.`);
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  const version = isolatedOpenclawVersion();
+  if (version[0] === 0) throw new Error(`Cannot tell the OpenClaw version (OPENCLAW_VERSION is '${process.env.OPENCLAW_VERSION ?? ""}').`);
+  return version;
 }
 
 /**
@@ -258,6 +271,25 @@ export function chatMessageText(message: any): string {
   return typeof message?.text === "string" ? message.text : "";
 }
 
+/** A short random ID (8 hex characters) for the session IDs, replies and keys of one case. */
+export const shortId = (): string => randomUUID().slice(0, 8);
+
+/** The session key of `openclaw agent --session-id <sessionId>` (for `agent`, default `main`), as `chat.send` and `sessions.*` take it. */
+export const explicitKey = (sessionId: string, agent = "main"): string => `agent:${agent}:explicit:${sessionId}`;
+
+/** A finished command's exit code and whole output, for an assertion message. */
+export const runOutput = (run: { status: number | null; stdout: string; stderr: string }): string =>
+  `exit ${run.status}\n--- stdout\n${run.stdout}\n--- stderr\n${run.stderr}`;
+
+/** The plugin's cursor-cli home for the main agent in the current state (`SPIKE_DIR`): its permission profiles, its chats. */
+export const cursorHome = (): string => join(process.env.SPIKE_DIR ?? "", "state", "agents", "main", "agent", "openclaw-all-cli", "cursor-cli");
+
+/** The fake's log lines, one per line (method, ACP session, pid, and whether a key reached it), for an assertion message. */
+export const describeFakeLines = (lines: readonly FakeLogEntry[]): string =>
+  lines
+    .map((line) => `${line.method ?? line.event}${line.params?.sessionId ? ` ${line.params.sessionId}` : ""}${line.pid ? ` pid=${line.pid}` : ""}${line.keyed === undefined ? "" : ` keyed=${String(line.keyed)}`}`)
+    .join("\n") || "(none)";
+
 export type RegressionGateway = TestGateway & {
   /**
    * What the readiness wait saw: `cursor-cli` (the catalog listed a cursor-cli model) or `empty` (this
@@ -304,6 +336,19 @@ export function cursorCatalog(port: number): { cursor: string[]; all: number } |
   }
 }
 
+/** `cursorCatalog` in one shape: a failed call lists no cursor-cli row, counts `all` as -1, and keeps its `error`. */
+export function catalogNow(port: number): { cursor: string[]; all: number; error: string | undefined } {
+  const rows = cursorCatalog(port);
+  return "error" in rows ? { cursor: [], all: -1, error: rows.error } : { ...rows, error: undefined };
+}
+
+/** Polls `catalogNow` every 2 s until a successful call's cursor-cli IDs satisfy `holds` or `timeoutMs` passes; returns the last reading. */
+export async function waitCatalog(port: number, holds: (ids: string[]) => boolean, timeoutMs = 60_000): Promise<ReturnType<typeof catalogNow>> {
+  let last = catalogNow(port);
+  await waitFor(() => holds((last = catalogNow(port)).cursor) && last.error === undefined, timeoutMs, 2_000);
+  return last;
+}
+
 /**
  * `startGateway`, then a wait until the Gateway's catalog lists a `cursor-cli/` model: the plugin's catalog
  * loads several seconds after the port opens (about 12 s on OpenClaw 2026.10.3), and a turn before it sees no
@@ -312,7 +357,9 @@ export function cursorCatalog(port: number): { cursor: string[]; all: number } |
  *
  * An OpenClaw whose successful `models.list` calls list no model at all for `emptyMs` (2026.11.10 offline: its
  * catalog comes from catalog.openclaw.ai, so the list is empty for every provider) cannot show readiness this
- * way: the wait then ends with `catalog: "empty"` and the turns themselves are the check.
+ * way: the wait then ends with `catalog: "empty"` and the turns themselves are the check. `emptyMs` defaults to 30 s
+ * where the catalog runs offline (`runsOfflineCatalog`; it loads about 12 s after the port opens) and to 5 s where it
+ * does not (there the list stays empty however long the wait).
  *
  * Budget: the health wait and the readiness wait take at most `timeoutMs` each, plus one call and a stop, so
  * the whole start stays well under a 300 s hook. `onStarted` gets the stop function as soon as the Gateway
@@ -326,12 +373,18 @@ export async function startRegressionGateway(
     emptyMs?: number;
     logFile?: string;
     waitForCatalog?: boolean;
+    /**
+     * The caller's checks need the catalog's cursor-cli rows (pass `runsOfflineCatalog()`, the version decides, not what the
+     * start saw): the waits default to 120 s each, and a start that never lists cursor-cli throws instead of ending `empty`.
+     */
+    requireCatalog?: boolean;
     onStarted?: (stop: () => Promise<void>) => void;
     /** Extra variables for the Gateway's own environment (such as its TMPDIR). */
     env?: Record<string, string>;
   } = {},
 ): Promise<RegressionGateway> {
-  const { timeoutMs = 90_000, emptyMs = 30_000, logFile } = options;
+  const { requireCatalog = false, logFile } = options;
+  const { timeoutMs = requireCatalog ? 120_000 : 90_000, emptyMs = requireCatalog ? 120_000 : runsOfflineCatalog() ? 30_000 : 5_000 } = options;
   // No secret reaches the tier: the fake CLI needs no key, and a real one must not leak into a fresh state.
   const gateway = await startGateway(port, {
     timeoutMs,
@@ -371,6 +424,7 @@ export async function startRegressionGateway(
           : `The Gateway on port ${port} gave no usable models.list answer. Last failure: ${lastError ?? "none"}`,
       );
     }
+    if (requireCatalog && catalog !== "cursor-cli") throw new Error(`OpenClaw ${process.env.OPENCLAW_VERSION} runs the catalog offline, but it never listed cursor-cli.`);
     if (catalog === "empty") console.warn(`The Gateway on port ${port} lists no model at all; the turns alone show whether the plugin works.`);
     return { ...gateway, catalog, stop, ...(logFile === undefined ? {} : { log: logFile }) };
   } catch (error) {
@@ -404,6 +458,16 @@ export function gatewayCall(port: number, method: string, params: unknown = {}, 
 }
 
 /**
+ * The auth store's cursor-cli profiles, as Test connection (`models.probe`, which probes auth-store profiles only) lists
+ * them, with the answer for evidence. Fails the test when the probe answers no results list.
+ */
+export function authStoreProfiles(port: number): { ids: Array<string | undefined>; text: string } {
+  const probed = gatewayCall(port, "models.probe", { provider: "cursor-cli", timeoutMs: 60_000 }, 90_000);
+  expect(Array.isArray(probed?.results), `models.probe answered no results list: ${JSON.stringify(probed).slice(0, 1_500)}`).toBe(true);
+  return { ids: (probed.results as Array<{ profileId?: string }>).map((result) => result.profileId), text: JSON.stringify(probed).slice(0, 1_500) };
+}
+
+/**
  * The pids of the chat processes in these log lines: the processes that received a `session/prompt` (whose text
  * holds `marker`, when given), each once, in the order of their first prompt. A process that never got a prompt,
  * such as the catalog's model listing (it opens ACP sessions of its own, with `initialize` and `session/new`), is
@@ -428,66 +492,51 @@ export function fakeAlive(pid: number): boolean {
 }
 
 /**
- * One turn through the Gateway with `openclaw agent` (the CLI reaches it through `OPENCLAW_GATEWAY_PORT`), for the
- * agent `agent` when given (`--agent`), else the one the host routes to.
+ * One turn through the Gateway with `openclaw agent` (the CLI reaches it through `OPENCLAW_GATEWAY_PORT`; up to 180 s),
+ * for the agent `options.agent` when given (`--agent`), else the one the host routes to.
  */
-export function gatewayAgentTurn(port: number, sessionId: string, message: string, timeoutMs = 180_000, agent?: string): Promise<OpenClawResult> {
+export function gatewayAgentTurn(port: number, sessionId: string, message: string, options: { agent?: string } = {}): Promise<OpenClawResult> {
+  const { agent } = options;
   return openclawAsync(["agent", ...(agent === undefined ? [] : ["--agent", agent]), "--session-id", sessionId, "--message", message], {
-    timeoutMs,
+    timeoutMs: 180_000,
     env: { OPENCLAW_GATEWAY_PORT: String(port) },
   });
 }
 
-/** One `event` frame from the Gateway. */
-export type ChatFrame = { event: string; payload: any };
-
-export type ChatSendResult = {
-  /** The `chat.send` response payload (it carries the run's `runId`). */
-  response: any;
-  runId: string | undefined;
-  /** Every `chat` frame of this run, in receive order. */
-  frames: ChatFrame[];
-  /** Every event frame the client saw while the run went on, for failure messages. */
-  seen: ChatFrame[];
-};
+/** One frame from the Gateway's WebSocket. */
+type GatewayFrame = { type: string; event?: string; id?: string; ok?: boolean; payload?: any; error?: unknown };
 
 /**
- * Sends one message the way the Control UI does: an operator ws client (scopes read, write, admin) calls
- * `chat.send` `{sessionKey, message, idempotencyKey}` and collects the run's `chat` frames until one with
- * `state` `final`, `error`, or `aborted` (plus `settleMs`, to catch a second final), or until `timeoutMs`
- * passes (then it resolves with what it saw). Needs a Gateway started with `--auth none`.
+ * One operator WebSocket session on the Gateway on `port`, the way the Control UI connects: it answers the Gateway's
+ * `connect.challenge` with a `connect` as an operator client (scopes read, write, admin; protocol 4), then calls
+ * `connected` with the socket and `finish`, and hands every later frame to `frame`. Resolves when `finish()` is called,
+ * rejects on `finish(error)`, when the socket fails, or when the Gateway refuses the client (`who` names the client in
+ * those errors). After `timeoutMs`, `timedOut` says how it ends: an error rejects, undefined resolves. The socket is
+ * closed either way. Needs a Gateway started with `--auth none`.
  */
-export async function chatSend(
+async function operatorSession(
   port: number,
-  sessionKey: string,
-  message: string,
-  options: { timeoutMs?: number; settleMs?: number } = {},
-): Promise<ChatSendResult> {
-  const { timeoutMs = 180_000, settleMs = 2_000 } = options;
+  who: string,
+  timeoutMs: number,
+  timedOut: () => Error | undefined,
+  handlers: { connected(ws: WebSocket, finish: (error?: Error) => void): void; frame(frame: GatewayFrame, finish: (error?: Error) => void): void },
+): Promise<void> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}`);
-  const seen: ChatFrame[] = [];
-  const result: ChatSendResult = { response: undefined, runId: undefined, frames: [], seen };
-  const sendId = "chat-send";
-  const ofRun = (frame: ChatFrame) =>
-    frame.event === "chat" &&
-    (result.runId === undefined ? frame.payload?.sessionKey === sessionKey : frame.payload?.runId === result.runId);
-  const ended = (frames: ChatFrame[]) => frames.some((frame) => ["final", "error", "aborted"].includes(frame.payload?.state));
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => resolve(), timeoutMs);
-      let settle: ReturnType<typeof setTimeout> | undefined;
+      const timer = setTimeout(() => {
+        const error = timedOut();
+        if (error) reject(error);
+        else resolve();
+      }, timeoutMs);
       const finish = (error?: Error) => {
         clearTimeout(timer);
-        clearTimeout(settle);
         if (error) reject(error);
         else resolve();
       };
-      const endSoon = () => {
-        settle ??= setTimeout(() => finish(), settleMs);
-      };
-      ws.onerror = () => finish(new Error("The chat client could not reach the Gateway."));
+      ws.onerror = () => finish(new Error(`The ${who} client could not reach the Gateway.`));
       ws.onmessage = (event) => {
-        const frame = JSON.parse(String(event.data)) as { type: string; event?: string; id?: string; ok?: boolean; payload?: any; error?: unknown };
+        const frame = JSON.parse(String(event.data)) as GatewayFrame;
         if (frame.type === "event" && frame.event === "connect.challenge") {
           ws.send(
             JSON.stringify({
@@ -506,16 +555,61 @@ export async function chatSend(
             }),
           );
         } else if (frame.type === "res" && frame.id === "connect") {
-          if (!frame.ok) return finish(new Error(`The Gateway refused the chat client: ${JSON.stringify(frame.error)}`));
-          ws.send(
-            JSON.stringify({
-              type: "req",
-              id: sendId,
-              method: "chat.send",
-              params: { sessionKey, message, idempotencyKey: `regression-${Date.now()}-${Math.random().toString(36).slice(2)}` },
-            }),
-          );
-        } else if (frame.type === "res" && frame.id === sendId) {
+          if (!frame.ok) return finish(new Error(`The Gateway refused the ${who} client: ${JSON.stringify(frame.error)}`));
+          handlers.connected(ws, finish);
+        } else {
+          handlers.frame(frame, finish);
+        }
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+/** One `event` frame from the Gateway. */
+export type ChatFrame = { event: string; payload: any };
+
+export type ChatSendResult = {
+  /** The `chat.send` response payload (it carries the run's `runId`). */
+  response: any;
+  runId: string | undefined;
+  /** Every `chat` frame of this run, in receive order. */
+  frames: ChatFrame[];
+  /** Every event frame the client saw while the run went on, for failure messages. */
+  seen: ChatFrame[];
+};
+
+/**
+ * Sends one message the way the Control UI does: an operator ws client (`operatorSession`) calls `chat.send`
+ * `{sessionKey, message, idempotencyKey}` and collects the run's `chat` frames until one with `state` `final`, `error`, or
+ * `aborted` (plus 2 s, to catch a second final), or until 180 s pass (then it resolves with what it saw).
+ */
+export async function chatSend(port: number, sessionKey: string, message: string): Promise<ChatSendResult> {
+  const seen: ChatFrame[] = [];
+  const result: ChatSendResult = { response: undefined, runId: undefined, frames: [], seen };
+  const sendId = "chat-send";
+  const ofRun = (frame: ChatFrame) =>
+    frame.event === "chat" &&
+    (result.runId === undefined ? frame.payload?.sessionKey === sessionKey : frame.payload?.runId === result.runId);
+  const ended = (frames: ChatFrame[]) => frames.some((frame) => ["final", "error", "aborted"].includes(frame.payload?.state));
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await operatorSession(port, "chat", 180_000, () => undefined, {
+      connected: (ws) =>
+        ws.send(
+          JSON.stringify({
+            type: "req",
+            id: sendId,
+            method: "chat.send",
+            params: { sessionKey, message, idempotencyKey: `regression-${Date.now()}-${Math.random().toString(36).slice(2)}` },
+          }),
+        ),
+      frame: (frame, finish) => {
+        const endSoon = () => {
+          settle ??= setTimeout(() => finish(), 2_000);
+        };
+        if (frame.type === "res" && frame.id === sendId) {
           if (!frame.ok) return finish(new Error(`chat.send failed: ${JSON.stringify(frame.error)}`));
           result.response = frame.payload;
           if (typeof frame.payload?.runId === "string") {
@@ -530,10 +624,10 @@ export async function chatSend(
           if (ofRun(item)) result.frames.push(item);
           if (result.response !== undefined && ended(result.frames)) endSoon();
         }
-      };
+      },
     });
   } finally {
-    ws.close();
+    clearTimeout(settle);
   }
   return result;
 }
@@ -551,75 +645,120 @@ export type AuthLoginResult = {
 };
 
 /**
- * Runs a provider login the way the Control UI's Connect provider dialog does: an operator ws client (admin scope)
- * calls `models.authLogin` `{sessionId, authChoice}`, then `wizard.next` until the wizard is done. A text step gets
- * `text` (the key: give a dummy, never a real one), a confirm step "no", any other step is acknowledged. Needs a
- * Gateway started with `--auth none`.
+ * Runs a provider login the way the Control UI's Connect provider dialog does: an operator ws client (`operatorSession`)
+ * calls `models.authLogin` `{sessionId, authChoice}`, then `wizard.next` until the wizard is done (up to 120 s, else it
+ * throws). A text step gets `text` (the key: give a dummy, never a real one), a confirm step "no", any other step is
+ * acknowledged.
  */
-export async function authLogin(port: number, authChoice: string, text: string, timeoutMs = 120_000): Promise<AuthLoginResult> {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+export async function authLogin(port: number, authChoice: string, text: string): Promise<AuthLoginResult> {
+  const timeoutMs = 120_000;
   const pending = new Map<string, (frame: any) => void>();
   let seq = 0;
-  const call = (method: string, params: unknown) =>
-    new Promise<any>((resolve) => {
-      const id = `auth-${++seq}`;
-      pending.set(id, resolve);
-      ws.send(JSON.stringify({ type: "req", id, method, params }));
-    });
   const result: AuthLoginResult = { start: undefined, steps: [], final: undefined };
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`The login did not finish within ${timeoutMs} ms: ${JSON.stringify(result).slice(0, 2_000)}`)), timeoutMs);
-      const finish = (error?: Error) => {
-        clearTimeout(timer);
-        if (error) reject(error);
-        else resolve();
-      };
-      ws.onerror = () => finish(new Error("The login client could not reach the Gateway."));
-      ws.onmessage = (event) => {
-        const frame = JSON.parse(String(event.data)) as { type: string; event?: string; id?: string; ok?: boolean; payload?: any; error?: unknown };
-        if (frame.type === "event" && frame.event === "connect.challenge") {
-          ws.send(
-            JSON.stringify({
-              type: "req",
-              id: "connect",
-              method: "connect",
-              params: {
-                minProtocol: 4,
-                maxProtocol: 4,
-                client: { id: "gateway-client", version: "0", platform: "linux", mode: "backend" },
-                role: "operator",
-                scopes: ["operator.read", "operator.write", "operator.admin"],
-                caps: [],
-                auth: {},
-              },
-            }),
-          );
-        } else if (frame.type === "res" && frame.id === "connect") {
-          if (!frame.ok) return finish(new Error(`The Gateway refused the login client: ${JSON.stringify(frame.error)}`));
-          void (async () => {
-            const sessionId = `regression-login-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-            result.start = await call("models.authLogin", { sessionId, authChoice });
-            if (!result.start?.ok) return finish();
-            let answer: { stepId: string; value: unknown } | undefined;
-            for (let round = 0; round < 20; round += 1) {
-              const next = await call("wizard.next", { sessionId, ...(answer ? { answer } : {}) });
-              result.final = next?.ok ? next.payload : next;
-              const step = next?.payload?.step as WizardStep | undefined;
-              if (!next?.ok || next.payload?.done || !step?.id) return finish();
-              result.steps.push(step);
-              answer = { stepId: step.id, value: step.type === "text" ? text : step.type === "confirm" ? false : true };
-            }
-            finish(new Error(`The login wizard did not end after 20 steps: ${JSON.stringify(result.steps).slice(0, 2_000)}`));
-          })().catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
-        } else if (frame.type === "res" && frame.id !== undefined) {
-          pending.get(frame.id)?.(frame);
-          pending.delete(frame.id);
+  await operatorSession(port, "login", timeoutMs, () => new Error(`The login did not finish within ${timeoutMs} ms: ${JSON.stringify(result).slice(0, 2_000)}`), {
+    connected: (ws, finish) => {
+      const call = (method: string, params: unknown) =>
+        new Promise<any>((resolve) => {
+          const id = `auth-${++seq}`;
+          pending.set(id, resolve);
+          ws.send(JSON.stringify({ type: "req", id, method, params }));
+        });
+      void (async () => {
+        const sessionId = `regression-login-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        result.start = await call("models.authLogin", { sessionId, authChoice });
+        if (!result.start?.ok) return finish();
+        let answer: { stepId: string; value: unknown } | undefined;
+        for (let round = 0; round < 20; round += 1) {
+          const next = await call("wizard.next", { sessionId, ...(answer ? { answer } : {}) });
+          result.final = next?.ok ? next.payload : next;
+          const step = next?.payload?.step as WizardStep | undefined;
+          if (!next?.ok || next.payload?.done || !step?.id) return finish();
+          result.steps.push(step);
+          answer = { stepId: step.id, value: step.type === "text" ? text : step.type === "confirm" ? false : true };
         }
-      };
-    });
-  } finally {
-    ws.close();
-  }
+        finish(new Error(`The login wizard did not end after 20 steps: ${JSON.stringify(result.steps).slice(0, 2_000)}`));
+      })().catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
+    },
+    frame: (frame) => {
+      if (frame.type === "res" && frame.id !== undefined) {
+        pending.get(frame.id)?.(frame);
+        pending.delete(frame.id);
+      }
+    },
+  });
   return result;
+}
+
+/** What `useRegressionGateway` gives a scenario file once its `beforeAll` ran. */
+export type RegressionFile = {
+  /** The file's temp dir (the fake's shim, log, chat store, and the Gateway's console log). */
+  readonly root: string;
+  /** The fake CLI `cursor-cli.command` points at. */
+  readonly fake: FakeCommand;
+  readonly gateway: RegressionGateway;
+  /** The fake's log lines from line `from` on. */
+  fakeLines(from?: number): FakeLogEntry[];
+};
+
+/**
+ * The common setup of a scenario file with one Gateway, registered as the describe block's `beforeAll` and `afterAll`:
+ * a temp dir `oac-regression-<name>-*`, a chat store in it (`store: false` leaves it out), a fake CLI there with the
+ * store and `fakeEnv`, the config `cursor-cli.command` = that fake, `agents.defaults.model.primary` = `cursor-cli/<model>`
+ * (default `auto`) and `config`, and a Gateway started with `gateway` options (its console log in `<root>/gateway.log`
+ * with `logFile: true`; `gatewayEnv(root)` for its environment). `prepare` runs after the config and before the Gateway
+ * starts. `afterAll` stops the Gateway, ends the fake's processes, and removes the temp dir (`finishRegression`). Call it
+ * in the describe body; its getters throw before the `beforeAll` ran.
+ */
+export function useRegressionGateway(
+  name: string,
+  options: {
+    store?: boolean;
+    fakeEnv?: Record<string, string>;
+    model?: string;
+    config?: Record<string, unknown>;
+    logFile?: boolean;
+    gateway?: Omit<NonNullable<Parameters<typeof startRegressionGateway>[1]>, "logFile" | "onStarted" | "env">;
+    gatewayEnv?: (root: string) => Record<string, string>;
+    prepare?: (root: string) => void | Promise<void>;
+  } = {},
+): RegressionFile {
+  let root: string | undefined;
+  let fake: FakeCommand | undefined;
+  let gateway: RegressionGateway | undefined;
+  let stop: (() => Promise<void>) | undefined;
+  const ready = <T>(value: T | undefined, what: string): T => {
+    if (value === undefined) throw new Error(`useRegressionGateway(${name}): no ${what} before beforeAll ran`);
+    return value;
+  };
+
+  beforeAll(async () => {
+    // Made here, not in the describe body: vitest runs that body even when the tier is skipped.
+    root = mkdtempSync(join(tmpdir(), `oac-regression-${name}-`));
+    const store: Record<string, string> = options.store === false ? {} : { FAKE_CURSOR_STORE: join(root, "store") };
+    if (options.store !== false) mkdirSync(join(root, "store"));
+    fake = fakeCommand(root, "cursor-agent", { ...store, ...options.fakeEnv });
+    configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": `cursor-cli/${options.model ?? "auto"}`, ...options.config });
+    await options.prepare?.(root);
+    gateway = await startRegressionGateway(await freePort(), {
+      ...options.gateway,
+      ...(options.logFile ? { logFile: join(root, "gateway.log") } : {}),
+      ...(options.gatewayEnv ? { env: options.gatewayEnv(root) } : {}),
+      onStarted: (started) => (stop = started),
+    });
+  }, REGRESSION_TIMEOUT_MS);
+
+  afterAll(() => finishRegression({ stop, fakes: [fake], root }), 120_000);
+
+  return {
+    get root() {
+      return ready(root, "temp dir");
+    },
+    get fake() {
+      return ready(fake, "fake");
+    },
+    get gateway() {
+      return ready(gateway, "Gateway");
+    },
+    fakeLines: (from = 0) => readFakeLog(ready(fake, "fake").log).slice(from),
+  };
 }

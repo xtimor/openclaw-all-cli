@@ -287,3 +287,20 @@ export async function readProviderCard(ui: UiPage, rendered?: (text: string) => 
 
 /** The card's control that removes the saved key: 2026.10.x "Remove key", 2026.11.x the account's "Sign out of <account>?". */
 export const removeKeyButton = (card: Locator): Locator => card.getByRole("button", { name: /^(Remove key|Sign out of .+)$/ });
+
+/** Whether the Models page draws the cursor-cli card with a saved key on it (its Remove key / Sign out button). */
+export const listsKey = async (card: ProviderCard): Promise<boolean> => card.present && (await removeKeyButton(card.card).count()) > 0;
+
+/**
+ * `readProviderCard`, read again (a reload) every 3 s until `holds` is true for what it read or 30 s passed; returns the
+ * last reading. For a card that follows the Gateway's auth status, which catches up a moment after a save or a removal.
+ */
+export async function readProviderCardUntil(ui: UiPage, holds: (card: ProviderCard) => Promise<boolean>): Promise<ProviderCard> {
+  let card = await readProviderCard(ui);
+  const started = Date.now();
+  while (!(await holds(card)) && Date.now() - started < 30_000) {
+    await ui.page.waitForTimeout(3_000);
+    card = await readProviderCard(ui);
+  }
+  return card;
+}

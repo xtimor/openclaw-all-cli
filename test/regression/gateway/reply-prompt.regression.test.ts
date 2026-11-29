@@ -1,55 +1,33 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { MUTATING_HOST_TOOLS, shellNote } from "../../../src/core/turn-prompt.ts";
 import { openclaw, replyLines } from "../../live/harness.ts";
 import {
-  CURSOR_COMMAND_KEY,
   REGRESSION_TIMEOUT_MS,
   chatMessageText,
   chatPids,
   chatSend,
   configure,
+  cursorHome,
   describeRegression,
-  fakeCommand,
-  finishRegression,
-  freePort,
+  explicitKey,
   gatewayAgentTurn,
   gatewayCall,
   linesOf,
   openclawVersion,
   promptText,
-  readFakeLog,
-  startRegressionGateway,
-  type FakeCommand,
-  type RegressionGateway,
+  runOutput,
+  shortId,
+  useRegressionGateway,
 } from "../harness.ts";
 
 // Gateway scenarios for past turn and prompt bugs (epic-regression-gate ticket 3): what the Gateway sends back and
 // stores for a turn, and what the CLI receives. One Gateway for the file, the packed plugin, fake-cursor-agent as the
 // CLI. Run with `scripts/regression.sh gateway [--openclaw <version>]`.
 describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", () => {
-  let root: string | undefined;
-  let fake: FakeCommand | undefined;
-  let gateway: RegressionGateway | undefined;
-  let stopGateway: (() => Promise<void>) | undefined;
-
-  beforeAll(async () => {
-    root = mkdtempSync(join(tmpdir(), "oac-regression-reply-"));
-    // Unique Cursor chat IDs, as real Cursor gives (see turn-process.regression.test.ts). Sessions start in Cursor's
-    // "ask" mode, so a turn shows whether the plugin switched it to "agent".
-    mkdirSync(join(root, "store"));
-    fake = fakeCommand(root, "cursor-agent", { FAKE_CURSOR_STORE: join(root, "store"), FAKE_CURSOR_START_MODE: "ask" });
-    configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": "cursor-cli/auto" });
-    gateway = await startRegressionGateway(await freePort(), { onStarted: (stop) => (stopGateway = stop) });
-  }, REGRESSION_TIMEOUT_MS);
-
-  afterAll(() => finishRegression({ stop: stopGateway, fakes: [fake], root }), 120_000);
-
-  const nonce = () => randomUUID().slice(0, 8);
-  const sessionKey = (name: string) => `agent:main:explicit:${name}`;
+  // Unique Cursor chat IDs (the chat store), as real Cursor gives (see turn-process.regression.test.ts). Sessions start
+  // in Cursor's "ask" mode, so a turn shows whether the plugin switched it to "agent".
+  const file = useRegressionGateway("reply", { fakeEnv: { FAKE_CURSOR_START_MODE: "ask" } });
 
   // #13: a webchat turn was reported to show the reply twice (streamed, then again as a completed block). Closed with
   // no plugin change: the host sets the final text from the result once. The Control UI's path is `chat.send`; what
@@ -57,10 +35,10 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
   it(
     "#13: one `chat.send` turn gives exactly one final chat frame and one assistant row with the reply in the transcript",
     async () => {
-      const id = nonce();
+      const id = shortId();
       const reply = `once${id}`;
-      const key = sessionKey(`regression-once-${randomUUID().slice(0, 8)}`);
-      const sent = await chatSend(gateway!.port, key, `say:${reply}`);
+      const key = explicitKey(`regression-once-${shortId()}`);
+      const sent = await chatSend(file.gateway.port, key, `say:${reply}`);
       const frames = JSON.stringify(sent.frames, null, 1);
       expect(sent.runId, JSON.stringify(sent.seen, null, 1)).toBeTypeOf("string");
       const finals = sent.frames.filter((frame) => frame.payload?.state === "final");
@@ -68,7 +46,7 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
       expect(chatMessageText(finals[0]!.payload?.message).split(reply).length - 1, frames).toBe(1);
       expect(sent.frames.some((frame) => frame.payload?.state === "error"), frames).toBe(false);
 
-      const history = gatewayCall(gateway!.port, "chat.history", { sessionKey: key });
+      const history = gatewayCall(file.gateway.port, "chat.history", { sessionKey: key });
       const messages = (history?.messages ?? []) as Array<{ role?: string }>;
       const rows = JSON.stringify(messages.map((message) => ({ role: message.role, text: chatMessageText(message) })), null, 1);
       const assistant = messages.filter((message) => message.role === "assistant");
@@ -86,13 +64,13 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
   it(
     "#76: an agent-mode turn where the host serves `exec` sends the native-shell-disabled note and sets mode `agent`",
     async () => {
-      const id = nonce();
-      const logFrom = readFakeLog(fake!.log).length;
-      const run = await gatewayAgentTurn(gateway!.port, `regression-shell-${id}`, `say:shell${id}`);
-      const output = `exit ${run.status}\n--- stdout\n${run.stdout}\n--- stderr\n${run.stderr}`;
+      const id = shortId();
+      const logFrom = file.fakeLines().length;
+      const run = await gatewayAgentTurn(file.gateway.port, `regression-shell-${id}`, `say:shell${id}`);
+      const output = runOutput(run);
       expect(run.status, output).toBe(0);
       expect(replyLines(run.stdout), output).toEqual([`shell${id}`]);
-      const all = readFakeLog(fake!.log).slice(logFrom);
+      const all = file.fakeLines().slice(logFrom);
       const methods = all.map((line) => `${line.method}${line.method === "session/set_mode" ? ` ${line.params?.modeId}` : ""} pid=${line.pid}`).join("\n");
       // The turn's process is the one its prompt reached; a model-listing process may log lines in the same window.
       const chats = chatPids(all, `say:shell${id}`);
@@ -121,14 +99,14 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
   // and `tools.fs.workspaceOnly` (the reporter's conditions: restricted profile, OpenClaw's own `write` and `edit`).
   /** Two `chat.send` turns of one session; the fake answers `[[mode]]` with the session's current Cursor mode. */
   async function twoTurnsWithoutExec(key: string, id: string) {
-    const logFrom = readFakeLog(fake!.log).length;
-    const first = await chatSend(gateway!.port, key, `say:ask${id}`);
-    const second = await chatSend(gateway!.port, key, `[[mode]] ask${id}-2`);
+    const logFrom = file.fakeLines().length;
+    const first = await chatSend(file.gateway.port, key, `say:ask${id}`);
+    const second = await chatSend(file.gateway.port, key, `[[mode]] ask${id}-2`);
     const replies = [first, second].map((sent) => {
       const finals = sent.frames.filter((frame) => frame.payload?.state === "final");
       return finals.length === 1 ? chatMessageText(finals[0]!.payload?.message) : `no single final: ${JSON.stringify(sent.frames).slice(0, 2_000)}`;
     });
-    const all = readFakeLog(fake!.log).slice(logFrom);
+    const all = file.fakeLines().slice(logFrom);
     const methods = all.map((line) => `${line.method}${line.method === "session/set_mode" ? ` ${line.params?.modeId}` : ""} pid=${line.pid}`).join("\n");
     const chats = chatPids(all, `ask${id}`);
     expect(chats, methods).toHaveLength(1);
@@ -161,9 +139,9 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
   it(
     "#102: a turn where the host serves no `exec` but a tool that changes files sends the not-read-only note on turn 1 and turn 2 of one process, in mode `agent`",
     async () => {
-      const id = nonce();
-      const key = sessionKey(`regression-ask-${id}`);
-      const patched = gatewayCall(gateway!.port, "sessions.patch", { key, execHost: "node" });
+      const id = shortId();
+      const key = explicitKey(`regression-ask-${id}`);
+      const patched = gatewayCall(file.gateway.port, "sessions.patch", { key, execHost: "node" });
       expect(patched?.entry?.execHost, JSON.stringify(patched)).toBe("node");
       const { replies, modes, methods } = await twoTurnsWithoutExec(key, id);
       // Turn 2 reports the mode the process kept from its open.
@@ -179,15 +157,14 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
       // OpenClaw 2026.10.3 does not narrow the tool selection for this setting (docs/providers/cursor.md): it serves exec.
       const [year, month, patch] = openclawVersion();
       if (year * 10_000 + month * 100 + patch < 20_261_009) return ctx.skip();
-      const id = nonce();
+      const id = shortId();
       configure({ "tools.fs.workspaceOnly": true });
       try {
-        const { replies, named, modes, methods, configDir } = await twoTurnsWithoutExec(sessionKey(`regression-wso-${id}`), id);
+        const { replies, named, modes, methods, configDir } = await twoTurnsWithoutExec(explicitKey(`regression-wso-${id}`), id);
         expect(replies).toEqual([`ask${id}`, "mode:agent"]);
         expect(named, named.join(",")).toEqual(expect.arrayContaining(["write", "edit"]));
         expect(modes, methods).toEqual(["agent"]);
-        const home = join(process.env.SPIKE_DIR!, "state", "agents", "main", "agent", "openclaw-all-cli", "cursor-cli");
-        expect(configDir, methods).toBe(join(home, "profiles", "restricted"));
+        expect(configDir, methods).toBe(join(cursorHome(), "profiles", "restricted"));
       } finally {
         openclaw(["config", "unset", "tools.fs.workspaceOnly"]);
       }
@@ -198,20 +175,20 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
   it(
     "#102: a turn without `exec` and without any tool that changes files gets no note and stays in mode `ask`",
     async () => {
-      const id = nonce();
-      const key = sessionKey(`regression-readonly-${id}`);
-      const patched = gatewayCall(gateway!.port, "sessions.patch", { key, execHost: "node" });
+      const id = shortId();
+      const key = explicitKey(`regression-readonly-${id}`);
+      const patched = gatewayCall(file.gateway.port, "sessions.patch", { key, execHost: "node" });
       expect(patched?.entry?.execHost, JSON.stringify(patched)).toBe("node");
       configure({ "tools.deny": [...MUTATING_HOST_TOOLS] });
       try {
-        const logFrom = readFakeLog(fake!.log).length;
-        const sent = await chatSend(gateway!.port, key, `[[mode]] ro${id}`);
+        const logFrom = file.fakeLines().length;
+        const sent = await chatSend(file.gateway.port, key, `[[mode]] ro${id}`);
         const finals = sent.frames.filter((frame) => frame.payload?.state === "final");
         expect(
           finals.map((frame) => chatMessageText(frame.payload?.message)),
           JSON.stringify(sent.frames).slice(0, 2_000),
         ).toEqual(["mode:ask"]);
-        const all = readFakeLog(fake!.log).slice(logFrom);
+        const all = file.fakeLines().slice(logFrom);
         const chats = chatPids(all, `ro${id}`);
         expect(chats).toHaveLength(1);
         const prompt = linesOf(all, chats[0]!).find((line) => line.method === "session/prompt");
@@ -229,8 +206,8 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
     "#99: a Cursor `resource_exhausted` throttle reaches `chat.send` as a temporary rate limit, not a spent plan quota",
     async () => {
       const throttle = "\n\nError: RetriableError: [resource_exhausted] Too many requests, please slow down";
-      const key = sessionKey(`regression-throttle-${nonce()}`);
-      const sent = await chatSend(gateway!.port, key, `[[error-json:${JSON.stringify(throttle)}]]`);
+      const key = explicitKey(`regression-throttle-${shortId()}`);
+      const sent = await chatSend(file.gateway.port, key, `[[error-json:${JSON.stringify(throttle)}]]`);
       const frames = JSON.stringify(sent.frames, null, 1);
       expect(sent.frames.some((frame) => frame.payload?.state === "final"), frames).toBe(false);
       const errors = sent.frames.filter((frame) => frame.payload?.state === "error" && typeof frame.payload?.errorKind === "string");

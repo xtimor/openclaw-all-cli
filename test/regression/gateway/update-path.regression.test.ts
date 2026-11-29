@@ -1,26 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { openclaw, replyLines } from "../../live/harness.ts";
-import {
-  CURSOR_COMMAND_KEY,
-  REGRESSION_TIMEOUT_MS,
-  chatPids,
-  configure,
-  describeRegression,
-  fakeCommand,
-  finishRegression,
-  freePort,
-  gatewayAgentTurn,
-  readFakeLog,
-  runsOfflineCatalog,
-  startRegressionGateway,
-  type FakeCommand,
-  type RegressionGateway,
-} from "../harness.ts";
+import { CURSOR_COMMAND_KEY, REGRESSION_TIMEOUT_MS, chatPids, describeRegression, gatewayAgentTurn, runsOfflineCatalog, shortId, useRegressionGateway } from "../harness.ts";
 
 // Gateway scenario for the past update-path bug (epic-regression-gate ticket 9, #80): the README told users to run
 // `openclaw plugins update` with the Gateway running, which OpenClaw 2026.11.x refuses (offline-only). The fix was docs
@@ -28,20 +11,7 @@ import {
 // its Update section with the ClawHub spec replaced by the packed `.tgz` (no network), against a running Gateway with the
 // installed plugin, so a README that goes back to the old path fails here. Run with `scripts/regression.sh gateway [--openclaw <version>]`.
 describeRegression("Gateway scenarios: updating the plugin while the Gateway runs", () => {
-  let root: string | undefined;
-  let fake: FakeCommand | undefined;
-  let gateway: RegressionGateway | undefined;
-  let stopGateway: (() => Promise<void>) | undefined;
-
-  beforeAll(async () => {
-    root = mkdtempSync(join(tmpdir(), "oac-regression-update-"));
-    mkdirSync(join(root, "store"));
-    fake = fakeCommand(root, "cursor-agent", { FAKE_CURSOR_STORE: join(root, "store") });
-    configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": "cursor-cli/auto" });
-    gateway = await startRegressionGateway(await freePort(), { logFile: join(root, "gateway.log"), onStarted: (stop) => (stopGateway = stop) });
-  }, REGRESSION_TIMEOUT_MS);
-
-  afterAll(() => finishRegression({ stop: stopGateway, fakes: [fake], root }), 120_000);
+  const file = useRegressionGateway("update", { logFile: true });
 
   const output = (run: { status: number | null; stdout: string; stderr: string }) =>
     `exit ${run.status}\n--- stdout\n${run.stdout.slice(-4_000)}\n--- stderr\n${run.stderr.slice(-4_000)}`;
@@ -68,13 +38,13 @@ describeRegression("Gateway scenarios: updating the plugin while the Gateway run
     return { line: line!, argv: line!.split(/\s+/).slice(1).map((arg) => (arg === "clawhub:openclaw-all-cli" ? tarball() : arg)) };
   };
   const turn = async (word: string) => {
-    const id = randomUUID().slice(0, 8);
-    const logFrom = readFakeLog(fake!.log).length;
-    const run = await gatewayAgentTurn(gateway!.port, `regression-update-${word}-${id}`, `say:${word}${id}`);
+    const id = shortId();
+    const logFrom = file.fakeLines().length;
+    const run = await gatewayAgentTurn(file.gateway.port, `regression-update-${word}-${id}`, `say:${word}${id}`);
     expect(run.status, output(run)).toBe(0);
     expect(replyLines(run.stdout), output(run)).toEqual([`${word}${id}`]);
     // The reply came from the plugin's cursor-agent, not from anything else.
-    expect(chatPids(readFakeLog(fake!.log).slice(logFrom), `say:${word}${id}`), output(run)).toHaveLength(1);
+    expect(chatPids(file.fakeLines(logFrom), `say:${word}${id}`), output(run)).toHaveLength(1);
   };
 
   // #80: the README's Update section now gives `openclaw plugins install clawhub:openclaw-all-cli --accept-capabilities
@@ -91,7 +61,7 @@ describeRegression("Gateway scenarios: updating the plugin while the Gateway run
       expect(`${installed.stdout}${installed.stderr}`, evidence).toMatch(/Installed plugin: openclaw-all-cli/);
       // The reinstall keeps the plugin's config (the fake as cursor-cli.command), and the running Gateway serves turns with it.
       const configured = openclaw(["config", "get", CURSOR_COMMAND_KEY], { timeoutMs: 30_000 });
-      expect(configured.stdout, output(configured)).toContain(fake!.command);
+      expect(configured.stdout, output(configured)).toContain(file.fake.command);
       await turn("after");
     },
     REGRESSION_TIMEOUT_MS,

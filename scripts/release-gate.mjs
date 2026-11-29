@@ -325,7 +325,7 @@ function readGateEnv(env) {
   };
 }
 
-export function runDecide(env = process.env) {
+function runDecide(env = process.env) {
   if (!env.GATE_OUT) {
     console.error("release-gate: GATE_OUT (the output directory) is required");
     return 2;
@@ -363,7 +363,7 @@ export function runDecide(env = process.env) {
   return result.verdict === "pass" ? 0 : 1;
 }
 
-export function runCheck(argv) {
+function runCheck(argv) {
   const options = {};
   for (let i = 0; i < argv.length; i += 2) {
     const name = { "--gate": "gate", "--sha256": "sha256", "--version": "version", "--notes-out": "notesOut" }[argv[i]];

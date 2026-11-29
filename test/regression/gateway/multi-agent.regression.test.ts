@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
   chatPids,
   configure,
   describeRegression,
+  explicitKey,
   fakeAlive,
   fakeCommand,
   finishRegression,
@@ -18,6 +18,8 @@ import {
   gatewayCall,
   isolatedState,
   readFakeLog,
+  runOutput,
+  shortId,
   startRegressionGateway,
   type FakeCommand,
   type IsolatedState,
@@ -58,9 +60,6 @@ describeRegression("Gateway scenarios: a config with a second agent", () => {
     }
   }, 120_000);
 
-  const nonce = () => randomUUID().slice(0, 8);
-  const turnOutput = (run: { status: number | null; stdout: string; stderr: string }) =>
-    `exit ${run.status}\n--- stdout\n${run.stdout}\n--- stderr\n${run.stderr}`;
   const fakeLines = (from: number) => readFakeLog(fake!.log).slice(from);
   const pidEvidence = (chats: Record<string, number[]>) =>
     Object.entries(chats)
@@ -74,14 +73,14 @@ describeRegression("Gateway scenarios: a config with a second agent", () => {
   it(
     "#105: with a second agent in the config, `sessions.reset` of a chat ends that chat's cursor-agent process and leaves another chat's running",
     async () => {
-      const id = nonce();
+      const id = shortId();
       const ended = `regression-agents-ended-${id}`;
       const kept = `regression-agents-kept-${id}`;
       const logFrom = readFakeLog(fake!.log).length;
-      const endedTurn = await gatewayAgentTurn(gateway!.port, ended, `say:ended${id}`, undefined, "main");
-      expect(endedTurn.status, turnOutput(endedTurn)).toBe(0);
-      const keptTurn = await gatewayAgentTurn(gateway!.port, kept, `say:kept${id}`, undefined, "main");
-      expect(keptTurn.status, turnOutput(keptTurn)).toBe(0);
+      const endedTurn = await gatewayAgentTurn(gateway!.port, ended, `say:ended${id}`, { agent: "main" });
+      expect(endedTurn.status, runOutput(endedTurn)).toBe(0);
+      const keptTurn = await gatewayAgentTurn(gateway!.port, kept, `say:kept${id}`, { agent: "main" });
+      expect(keptTurn.status, runOutput(keptTurn)).toBe(0);
       // Each chat's process is the one its prompt reached (not a model-listing process started in between).
       const endedPids = chatPids(fakeLines(logFrom), `say:ended${id}`);
       const keptPids = chatPids(fakeLines(logFrom), `say:kept${id}`);
@@ -90,7 +89,7 @@ describeRegression("Gateway scenarios: a config with a second agent", () => {
       expect(keptPids, evidence()).toHaveLength(1);
       expect(fakeAlive(endedPids[0]!), evidence()).toBe(true);
 
-      const reset = gatewayCall(gateway!.port, "sessions.reset", { key: `agent:main:explicit:${ended}` });
+      const reset = gatewayCall(gateway!.port, "sessions.reset", { key: explicitKey(ended) });
       expect(reset?.ok, JSON.stringify(reset)).toBe(true);
       // The pool's own idle close is 15 minutes; the release closes the process at once (SIGTERM, then SIGKILL).
       await waitFor(() => !fakeAlive(endedPids[0]!), 20_000, 250);
@@ -104,17 +103,17 @@ describeRegression("Gateway scenarios: a config with a second agent", () => {
   it(
     "#105: `sessions.reset` of the second agent's chat ends that chat's cursor-agent process",
     async () => {
-      const id = nonce();
+      const id = shortId();
       const ended = `regression-second-ended-${id}`;
       const logFrom = readFakeLog(fake!.log).length;
-      const turn = await gatewayAgentTurn(gateway!.port, ended, `say:second${id}`, undefined, "second");
-      expect(turn.status, turnOutput(turn)).toBe(0);
+      const turn = await gatewayAgentTurn(gateway!.port, ended, `say:second${id}`, { agent: "second" });
+      expect(turn.status, runOutput(turn)).toBe(0);
       const pids = chatPids(fakeLines(logFrom), `say:second${id}`);
       const evidence = () => pidEvidence({ second: pids });
       expect(pids, evidence()).toHaveLength(1);
       expect(fakeAlive(pids[0]!), evidence()).toBe(true);
 
-      const reset = gatewayCall(gateway!.port, "sessions.reset", { key: `agent:second:explicit:${ended}` });
+      const reset = gatewayCall(gateway!.port, "sessions.reset", { key: explicitKey(ended, "second") });
       expect(reset?.ok, JSON.stringify(reset)).toBe(true);
       await waitFor(() => !fakeAlive(pids[0]!), 20_000, 250);
       expect(fakeAlive(pids[0]!), `${evidence()} (20 s after sessions.reset)`).toBe(false);
