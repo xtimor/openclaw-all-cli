@@ -101,7 +101,10 @@ describeRegression("Gateway scenarios: a lost Cursor chat (P15)", () => {
       // No CLI process loaded the lost chat, and none started for it: the plugin failed the resume before it opened the
       // ACP process (the old build started one, sent `initialize`, then `session/load`).
       expect(methods.filter((line) => line.endsWith("session/load")), evidence).toEqual([]);
-      expect(methods.filter((line) => line.endsWith(" initialize")).length, evidence).toBe(retried ? 1 : 0);
+      const spawned = methods.filter((line) => line.endsWith(" initialize")).map((line) => line.split(" ")[0]);
+      expect(spawned.length, evidence).toBe(retried ? 1 : 0);
+      // The one process the host's retry may start opens a new chat.
+      for (const pid of spawned) expect(methods, evidence).toContain(`${pid} session/new`);
       // Nothing registered with the host for the lost chat: the host logs `cli live session start` at each registration
       // (the old build registered the run, then failed the load and closed it).
       const starts = log.split("\n").filter((line) => line.includes("cli live session start: provider=cursor-cli"));

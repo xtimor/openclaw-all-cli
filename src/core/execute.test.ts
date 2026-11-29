@@ -1748,7 +1748,7 @@ describe("createExecute reuse key and resume (AD-5, AD-13)", () => {
     }
   });
 
-  it("counts an adapter that rejects, throws at once, or answers without a promise as cannot tell, and goes on to the load (bug 36)", async () => {
+  it("counts an adapter that rejects or throws at once as cannot tell and goes on to the load, and takes a plain answer at face value (bug 36)", async () => {
     const answers: Array<[string, CliAdapter["sessionStored"]]> = [
       ["rejects", async () => Promise.reject(new Error("store unreadable"))],
       [
@@ -1766,7 +1766,7 @@ describe("createExecute reuse key and resume (AD-5, AD-13)", () => {
       expect(opens.map((open) => open.resumeSessionId), name).toEqual(["kept-1"]);
       expect(records.at(-1), name).toMatchObject({ type: "result", is_error: false });
     }
-    // A plain `false` still counts as lost.
+    // A plain (non-promise) answer is taken at face value: `false` counts as lost.
     const { adapter, opens } = makeAdapter();
     adapter.sessionStored = (() => false) as unknown as CliAdapter["sessionStored"];
     const records = await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "lost-1" }));

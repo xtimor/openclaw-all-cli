@@ -3,18 +3,20 @@ title: 'Live checks follow the OpenClaw 2026.11 host changes'
 type: 'chore'
 ticket: '35'
 created: '2026-11-28'
-status: 'in-review'
+status: blocked
 baseline_revision: '03035c924c96d3bf34733a0e32ec6141f3fc06bd'
 route: 'oneshot'
 route_source: 'auto'
 risk: 'low'
 review: 'quick'
 review_source: 'coordinator'
-lenses_ran: [quick, quick]
-review_loop_iteration: 2
+lenses_ran: [quick, quick, quick]
+review_loop_iteration: 3
 context: []
 warnings: []
 deferred: []
+blocked_at: "2026-11-29"
+blocked_reason: "upstream OpenClaw clearCliSessionInStore (bug 36 host half); owner decision pending"
 ---
 
 <intent-contract>
@@ -94,7 +96,7 @@ deferred: []
 
 ## Review Triage Log
 
-### 2026-11-28 — Review pass 1 (quick, triaged by the coordinator)
+### 2026-11-28 — Review pass 1 (quick, two reviewers, triaged by the coordinator)
 - `[high]` `[patch]` (1) history-continuity (c) only printed the user-visible outcome. It now asserts it: the next turn answers with the fact, a new chat holds the history prompt, and a later turn works. It is red on 2026.10.3 and 2026.11.11. The cause has a plugin half (fixed, bug 36) and a host half (OpenClaw's stale-entry check, reported). See plan 36.
 - `[medium]` `[patch]` (2) skills-system-prompt (e) on 2026.11 passed while the new chat had no context. It now asserts the continuity note on the new chat's first prompt (on 2026.10 the resumed chat gets none), with a new test name and header. The docs say what the user loses. Probe (fake agent): the note is sent. The host's history prompt is sent only with an api_key profile. Not a plugin bug.
 - `[medium]` `[patch]` (3) The negative history-prompt check rested on an unvalidated probe. A new step (b2) on 2026.11 with a profile: a tool list change sends the host's history prompt to a new real Cursor chat, and the chat store holds HISTORY_OPENER and the fact (green on 2026.11.11). On 2026.10 the log line backs the negative.
@@ -107,6 +109,9 @@ deferred: []
 - `[medium]` `[patch]` (12) `listingSkip` now rests on the Gateway's own `remote model catalog refresh failed` log line (each Gateway of the file gets a log file); the test's catalog fetch is context only. The configured URL is trimmed and read from the last JSON-string line of `config get`, so a log line before it does not lose it.
 - `[low]` `[patch]` (13) MEMORY and these notes: the listing skip statement and the "not acted on" modelProvider note fixed (now bug 37).
 - (14) ticket files for 34 and 40 now name #107 and #108. Recorded: AC not met while (c) is red (Plan Change Log).
+
+### 2026-11-29 — Review pass 3 (quick, triaged by the coordinator; items for this plan)
+- `[low]` `[patch]` (1) Frontmatter marked blocked with `tickets.py mark backlog 35 blocked --blocked ...`, matching the Auto Run Result.
 
 ## Verification
 
@@ -138,4 +143,4 @@ deferred: []
 
 Status: blocked
 Blocking condition: upstream OpenClaw clearCliSessionInStore (bug 36 host half); owner decision pending
-Review: review passes 1 and 2 (quick, triaged by the coordinator); all items patched. The acceptance criterion is not met while history-continuity (c) is red (it needs the upstream fix).
+Review: review passes 1 (quick, two reviewers), 2 and 3 (quick, triaged by the coordinator); all items patched. The acceptance criterion is not met while history-continuity (c) is red (it needs the upstream fix).

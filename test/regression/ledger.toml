@@ -365,12 +365,12 @@ fixed = false
 tests = [
   { file = "test/regression/gateway/lost-chat.regression.test.ts", name = "bug 36: a resume of a chat the CLI lost fails as session_expired with no ACP process, no session/load, and no live session registered with the host", tier = "gateway", reproduces = true },
   { file = "src/core/execute.test.ts", name = "fails a resume of a chat the CLI no longer stores as session_expired before the ACP process starts or the run registers (bug 36)", tier = "unit", reproduces = false },
-  { file = "src/core/execute.test.ts", name = "counts an adapter that rejects, throws at once, or answers without a promise as cannot tell, and goes on to the load (bug 36)", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "counts an adapter that rejects or throws at once as cannot tell and goes on to the load, and takes a plain answer at face value (bug 36)", tier = "unit", reproduces = false },
   { file = "test/live/history-continuity.live.test.ts", name = "(c) with a profile, a lost cursor-cli chat is answered from the host's history prompt, and later turns work without /reset", tier = "live", reproduces = true },
 ]
 
 # Bug 37 (follow-up to #51, openclaw/openclaw#172969): OpenClaw warns about a CLI backend without modelProvider from
-# 2026.10.9 on. The backend names its own id only on OpenClaw 2026.11.10 and later: before, the binding makes the host
+# 2026.10.9 on. The backend names its own id only on OpenClaw 2026.11.5 and later: before, the binding makes the host
 # hide the cursor-cli models from its model picker (the host contract test pins that on 2026.10.3).
 [[bug]]
 issue = 110
