@@ -3,7 +3,7 @@ title: 'The release gate: nothing publishes while a tier is red'
 type: 'feature'
 ticket: '7'
 created: '2026-11-29'
-status: 'in-review'
+status: done
 baseline_revision: '28846330d9ca900f3ebd34115702bfab72921744'
 route: 'full'
 route_source: 'auto'
