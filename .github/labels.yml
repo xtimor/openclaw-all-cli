@@ -94,3 +94,9 @@
 - name: "regression:beta"
   color: "f9d0c4"
   description: "Weekly regression run on OpenClaw beta is red; later red runs comment here while it is open"
+
+# The release loop (.github/workflows/release.yml job `issues`, scripts/release-loop.mjs) marks the issue it opens for a red
+# regression scenario with it; while one is open, later release runs comment there for the same scenario instead of opening another.
+- name: "regression:release"
+  color: "f9d0c4"
+  description: "A release run's regression scenario is red; later release runs comment here while it is open"

@@ -415,6 +415,20 @@ describe("release gate: the decide command", () => {
     expect(o.summary).toContain("**Red: nothing is published.**");
   });
 
+  it("writes findings.json for the release loop (ticket 4.8): the red scenarios by name, also when the gate is red", () => {
+    const rows = greenRows();
+    rows.gateway[0] = row("2026.10.3", ["min"], "failed", { failed: ["tracer.regression.test.ts > tracer: a plain turn returns one reply"] });
+    const o = decideCommand({ GATE_GATEWAY: "failure" }, rows);
+    expect(o.status).toBe(1);
+    const findings = JSON.parse(readFileSync(join(o.dir, "out", "findings.json"), "utf8"));
+    expect(findings).toMatchObject({ verdict: "fail", sha256: SHA, version: "1.2.3", dryRun: true, infra: [] });
+    expect(findings.findings).toEqual([
+      expect.objectContaining({ tier: "gateway", file: "tracer.regression.test.ts", name: "tracer: a plain turn returns one reply", kind: "red", versions: ["2026.10.3"] }),
+    ]);
+    const green = decideCommand();
+    expect(JSON.parse(readFileSync(join(green.dir, "out", "findings.json"), "utf8"))).toMatchObject({ verdict: "pass", findings: [], infra: [] });
+  });
+
   it("override: exit 0, the reason in gate.json and gate-notes.md", () => {
     const o = decideCommand({ GATE_LIVE: "failure", GATE_LIVE_RED_REASON: REASON }, liveRed());
     expect(o.status, o.stderr).toBe(0);

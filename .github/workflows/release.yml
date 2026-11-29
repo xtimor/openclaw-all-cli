@@ -11,9 +11,12 @@ name: Release
 #            min and latest, on that .tgz
 #   gate     scripts/release-gate.mjs decide: T1-T3 red stops the run, no override; T4 red stops it unless the owner's
 #            "release despite red" reason is in `live_red_reason` (it goes into the release notes); the combined summary
+#   issues   scripts/release-loop.mjs file-issues (ticket 4.8, a dispatch on main only): each red scenario of the gate
+#            becomes one `source:regression` issue for the release loop, or a comment on its open issue
 #   publish  scripts/release.sh publish: only on the gate's pass, the same .tgz (its sha256 checked again); a dry run
 #            runs npm and ClawHub publish dry runs here
-# A dry run runs every job the same way, the tiers included. Only `publish` has a secret or a write permission.
+# A dry run runs every job the same way, the tiers included. Only `publish` has a secret or a write permission besides
+# `issues`, whose only write is `issues: write` with the run's GITHUB_TOKEN.
 on:
   push:
     tags: ['v*']
@@ -212,6 +215,43 @@ jobs:
         with:
           name: release-gate
           path: ${{ runner.temp }}/release-gate
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The release loop (ticket 4.8, docs/release.md "Release loop"): every red scenario of the gate becomes one issue, so it
+  # goes straight to work. Only on a dispatch from main: the issue flow trusts `source:regression` only for an issue that a
+  # run of this file on main opened (its first line names the run; scripts/issue-flow/transitions.mjs, REGRESSION_WORKFLOWS).
+  # A known open issue the ledger names is linked instead, and an open issue of the same scenario gets a comment.
+  issues:
+    needs: [prepare, gate]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (needs.gate.result == 'success' || needs.gate.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # opens the regression issues or comments on them
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-gate
+          path: ${{ runner.temp }}/release-gate
+      - name: File the red scenarios (scripts/release-loop.mjs file-issues)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/release-loop.mjs file-issues --findings "$RUNNER_TEMP/release-gate/findings.json" --out "$RUNNER_TEMP/release-issues/issues.json" --run-url "$RUN_URL"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-issues
+          path: ${{ runner.temp }}/release-issues
           if-no-files-found: ignore
           retention-days: 14
 

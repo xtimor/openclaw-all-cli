@@ -43,8 +43,26 @@ const job = (id: string) => {
 };
 
 describe("release.yml: nothing publishes while a tier is red", () => {
-  it("has exactly the jobs prepare, the three tiers, gate, and publish", () => {
-    expect([...jobs.keys()]).toEqual(["prepare", "gateway", "ui", "live", "gate", "publish"]);
+  it("has exactly the jobs prepare, the three tiers, gate, issues, and publish", () => {
+    expect([...jobs.keys()]).toEqual(["prepare", "gateway", "ui", "live", "gate", "issues", "publish"]);
+  });
+
+  it("issues files the gate's red scenarios (release-loop.mjs) only on a dispatch from main, after the gate decided (ticket 4.8)", () => {
+    const issues = job("issues");
+    expect(issues).toContain("needs: [prepare, gate]");
+    // The issue flow trusts the issue only for a run of release.yml on main (REGRESSION_WORKFLOWS); a tag push files nothing.
+    expect(issues).toContain(
+      "if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (needs.gate.result == 'success' || needs.gate.result == 'failure') }}",
+    );
+    expect(issues).toMatch(/permissions:\n\s+contents: read\n\s+issues: write/);
+    expect(issues).toContain("name: release-gate\n          path: ${{ runner.temp }}/release-gate");
+    expect(issues).toContain('run: node scripts/release-loop.mjs file-issues --findings "$RUNNER_TEMP/release-gate/findings.json" --out "$RUNNER_TEMP/release-issues/issues.json" --run-url "$RUN_URL"');
+    expect(issues).toContain("GITHUB_TOKEN: ${{ github.token }}");
+    expect(issues).toContain("name: release-issues");
+    expect(issues).toContain("persist-credentials: false");
+    // The marker the issue flow trusts names a run of this very file, and it is the one the script writes.
+    expect(read("scripts/issue-flow/transitions.mjs")).toContain('{ path: ".github/workflows/release.yml", marker: /^<!-- regression-release run=(\\d{1,20}) -->$/ }');
+    expect(read("scripts/release-loop.mjs")).toContain("const marker = (runId, mode) => `<!-- regression-release run=${runId}${MODES[mode]} -->`;");
   });
 
   it("prepare runs the unit checks and packs (release.sh prepare), and uploads that one tarball as release-tgz", () => {
@@ -149,15 +167,17 @@ describe("release.yml: nothing publishes while a tier is red", () => {
     expect(publish).toContain("RELEASE_TGZ: ${{ runner.temp }}/release-tgz");
   });
 
-  it("only publish holds a secret or a write permission; no secrets: inherit, no issues: write", () => {
+  it("only publish holds a secret; only publish and issues a write permission (issues: write alone); no secrets: inherit", () => {
     expect(RELEASE).not.toMatch(/^\s*secrets:\s*inherit/m);
-    expect(RELEASE).not.toMatch(/^\s*issues:\s*write/m);
     for (const [id, text] of jobs) {
       const secrets = [...text.matchAll(/secrets\.[A-Z0-9_]+[^}]*/g)].map((m) => m[0].trim());
       const writes = [...text.matchAll(/^\s+([a-z-]+): write/gm)].map((m) => m[1]);
       if (id === "publish") {
         expect(secrets.sort()).toEqual(["secrets.CLAWHUB_TOKEN", "secrets.NPM_TOKEN"]);
         expect(writes.sort()).toEqual(["contents", "id-token"]);
+      } else if (id === "issues") {
+        expect(secrets, id).toEqual([]);
+        expect(writes, id).toEqual(["issues"]);
       } else {
         expect(secrets, id).toEqual([]);
         expect(writes, id).toEqual([]);

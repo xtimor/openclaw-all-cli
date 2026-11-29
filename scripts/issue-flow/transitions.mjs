@@ -75,10 +75,12 @@ export const SOURCE_REGRESSION = "source:regression";
 
 /**
  * The workflows whose runs may open a trusted regression issue, each with the exact first line of the issue it opens (the run id in it).
- * A run with `force_red` writes `<!-- regression-beta run=<id> forced -->` instead, which matches no entry, so it is never trusted.
+ * A run with `force_red` writes `<!-- regression-beta run=<id> forced -->` (or `<!-- regression-release run=<id> forced -->`)
+ * instead, which matches no entry, so it is never trusted; neither is a local rehearsal's `... rehearsal -->`.
  * The release workflow runs the regression tiers before every publish (epic-regression-gate ticket 4.7), so its runs are
- * listed too, with their own marker: a marker names its workflow, and a run of another one never matches it. No job of
- * release.yml has `issues: write` yet (test/release-workflow.test.ts); ticket 8 files its red scenarios as issues.
+ * listed too, with their own marker: a marker names its workflow, and a run of another one never matches it. Its job
+ * `issues` (the only one with `issues: write`, test/release-workflow.test.ts) files each red scenario of a dispatch on main
+ * (the release loop, ticket 4.8, scripts/release-loop.mjs).
  */
 export const REGRESSION_WORKFLOWS = Object.freeze([
   Object.freeze({ path: ".github/workflows/regression-beta.yml", marker: /^<!-- regression-beta run=(\d{1,20}) -->$/ }),
@@ -181,7 +183,7 @@ function isOwner(login, owners) {
 /**
  * Whether `login` may set `source:regression`: only `github-actions[bot]`, whose GITHUB_TOKEN the regression workflows use. That login is
  * shared by every workflow of the repository, so it is never enough alone: `regressionRunVerdict` binds the issue to an allowed run.
- * Never an owner, a person, or the issue agents' app (its token is also held by other workflows; ticket 8 may add it back with its own run check).
+ * Never an owner, a person, or the issue agents' app (its token is also held by other workflows; the release loop of ticket 8 files through release.yml's GITHUB_TOKEN instead).
  */
 export function isRegressionWriter(login) {
   return isBot(login);

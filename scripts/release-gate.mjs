@@ -19,6 +19,7 @@
 // override, the same as T1 to T3. With the override the gate passes and gate-notes.md holds the reason and the red live
 // tests by name (never their messages), for the release notes; the summary names them the same way.
 //
+// decide also writes $GATE_OUT/findings.json, the red scenarios of the run for the release loop (scripts/release-loop.mjs).
 // decide env: GATE_OUT (dir), GATE_TAG, GATE_VERSION, GATE_SHA256, GATE_TARBALL, GATE_DRY_RUN (true|false),
 //   GATE_CHECKS_SECONDS, GATE_PREPARE (the prepare job's result), GATE_GATEWAY, GATE_UI, GATE_LIVE (the call jobs'
 //   results), GATE_GATEWAY_RESULTS, GATE_UI_RESULTS, GATE_LIVE_RESULTS (their `results` outputs, JSON), GATE_RESULTS_DIR
@@ -32,6 +33,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fileErrorFiles, findingsOf } from "./release-loop.mjs";
 
 export const TIERS = Object.freeze([
   Object.freeze({ id: "unit", title: "T1 unit", overridable: false }),
@@ -90,27 +92,6 @@ export function tierRows(output, dir) {
     }
   }
   return rows;
-}
-
-/** A `failed` entry of a file-level error (`<file>: <message>`, scripts/regression-result.mjs); a test's is `<file> > <name>…`. */
-const FILE_ERROR = /^([^\s>:]+\.[cm]?[jt]sx?): /;
-
-/**
- * The test files of a live result that failed outside their tests (a module error, a describe's `beforeAll`), by name:
- * the result writer merges the tries reporter's `fileErrors` into `files` as `failed` and adds a `<file>: <message>`
- * entry to `failed`, so a file error counts even when the same file also has a failed test.
- */
-function fileErrorFiles(row) {
-  const tests = Array.isArray(row.tests) ? row.tests : [];
-  const out = new Set();
-  for (const entry of Array.isArray(row.failed) ? row.failed : []) {
-    const match = FILE_ERROR.exec(String(entry));
-    if (match) out.add(flat(match[1], 100));
-  }
-  for (const file of Array.isArray(row.files) ? row.files : []) {
-    if (file?.result === "failed" && !tests.some((test) => test?.state === "failed" && test.file === file.file)) out.add(flat(file.file, 100));
-  }
-  return [...out];
 }
 
 /** The red live tests of one result, by name only (file > test), for the release notes and the gate summary. */
@@ -356,6 +337,8 @@ function runDecide(env = process.env) {
   };
   writeFileSync(join(env.GATE_OUT, "gate.json"), `${JSON.stringify(gate, null, 2)}\n`);
   writeFileSync(join(env.GATE_OUT, "gate-notes.md"), result.notes);
+  // The release loop's input (scripts/release-loop.mjs): every red scenario of this run by name, for the `issues` job and the agent.
+  writeFileSync(join(env.GATE_OUT, "findings.json"), `${JSON.stringify(findingsOf(input, result.verdict), null, 2)}\n`);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, result.summary);
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `verdict=${result.verdict}\n`);
   process.stdout.write(result.summary);
