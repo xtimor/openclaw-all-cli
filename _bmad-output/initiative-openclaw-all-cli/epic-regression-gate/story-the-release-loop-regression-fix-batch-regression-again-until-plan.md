@@ -3,7 +3,7 @@ title: 'The release loop: regression, fix batch, regression again until green'
 type: 'feature'
 ticket: '8'
 created: '2026-11-29'
-status: 'in-review'
+status: done
 baseline_revision: 'c7f88142087e6d6108d526a4541eb427ef4ea153'
 route: 'full'
 route_source: 'auto'
