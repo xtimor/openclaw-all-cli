@@ -14,6 +14,7 @@ import {
   freePort,
   gatewayAgentTurn,
   gatewayLog,
+  readFakeLog,
   startRegressionGateway,
   type FakeCommand,
   type RegressionGateway,
@@ -74,23 +75,53 @@ describeRegression("Gateway scenarios: the cursor-cli backend registration", () 
     REGRESSION_TIMEOUT_MS,
   );
 
-  // Backlog bug 37 (no GitHub issue yet): OpenClaw 2026.11 warns `cli backend "cursor-cli" is missing modelProvider;
-  // provider-to-runtime binding will be skipped` when it loads a CLI backend that names no canonical model provider.
-  // The backend now names its own provider, the one its models are listed under (`cursor-cli/<model>`). 2026.10.x
-  // never warns, so the scenario is green before and after there.
+  // Bug 37 (#110; #51, openclaw/openclaw#172969): OpenClaw warns `cli backend "cursor-cli" is missing modelProvider;
+  // provider-to-runtime binding will be skipped` for a CLI backend that names no canonical model provider: from 2026.10.9
+  // on in `plugins inspect --runtime` (and `plugins doctor`), on 2026.11 also in the Gateway log. 2026.10.3 never warns.
+  // The backend names its own provider (`cursor-cli/<model>`) on OpenClaw 2026.11.10 and later, where the host keeps that
+  // self binding out of its runtime alias list (before, it hid the models from the model picker: test/host-contract.test.ts).
+  // On 2026.11.11 the old build is red here; on 2026.10.3 the scenario is green before and after.
   it(
-    "bug 37: the cursor-cli backend names its model provider, and the Gateway logs no missing-modelProvider warning",
+    "bug 37: the Gateway and plugins inspect --runtime show no missing-modelProvider warning, and a chat's second turn stays in its chat",
     async () => {
       // A turn first, so the log read below is one in which the Gateway loaded and ran the backend.
       const id = randomUUID().slice(0, 8);
-      const turn = await gatewayAgentTurn(gateway!.port, `regression-model-provider-${id}`, `say:provider${id}`);
+      const key = `regression-model-provider-${id}`;
+      const from = readFakeLog(fake!.log).length;
+      const turn = await gatewayAgentTurn(gateway!.port, key, `say:provider${id}`);
       const turnOutput = `exit ${turn.status}\n--- stdout\n${turn.stdout}\n--- stderr\n${turn.stderr}`;
       expect(turn.status, turnOutput).toBe(0);
       expect(replyLines(turn.stdout), turnOutput).toEqual([`provider${id}`]);
+      // The field also gives the host a provider-to-runtime binding: the chat's next turn must still go to the same
+      // Cursor chat (a reused process or a resume of it, never a new chat).
+      const again = await gatewayAgentTurn(gateway!.port, key, `say:again${id}`);
+      const againOutput = `exit ${again.status}\n--- stdout\n${again.stdout}\n--- stderr\n${again.stderr}`;
+      expect(again.status, againOutput).toBe(0);
+      expect(replyLines(again.stdout), againOutput).toEqual([`again${id}`]);
+      const requests = readFakeLog(fake!.log).slice(from);
+      const promptedIn = (text: string) =>
+        requests
+          .filter((line) => line.method === "session/prompt" && JSON.stringify(line.params).includes(text))
+          .map((line) => (line.params as { sessionId?: string }).sessionId);
+      const chats = { first: promptedIn(`say:provider${id}`), second: promptedIn(`say:again${id}`) };
+      const chatEvidence = `${JSON.stringify(chats)}\n--- fake: ${JSON.stringify(requests.map((line) => `${line.pid} ${String(line.method ?? line.event)}`))}`;
+      expect(chats.first, chatEvidence).toHaveLength(1);
+      expect(chats.second, chatEvidence).toEqual(chats.first);
+      expect(requests.filter((line) => line.method === "session/new"), chatEvidence).toHaveLength(1);
+
       const inspected = openclaw(["plugins", "inspect", "openclaw-all-cli", "--runtime", "--json"], { timeoutMs: 120_000 });
+      const inspectOutput = `exit ${inspected.status}\n--- stdout\n${inspected.stdout.slice(0, 6_000)}\n--- stderr\n${inspected.stderr.slice(0, 2_000)}`;
+      // The check below reads this output, so it must be a real report.
+      expect(inspected.status, inspectOutput).toBe(0);
+      const report = JSON.parse(inspected.stdout.slice(inspected.stdout.indexOf("{"))) as {
+        plugin?: { cliBackendIds?: string[] };
+        diagnostics?: Array<{ level?: string; message?: string }>;
+      };
+      expect(report.plugin?.cliBackendIds, inspectOutput).toEqual(["cursor-cli"]);
       const log = `${gatewayLog(gateway!)}\n--- plugins inspect\n${inspected.stdout}\n${inspected.stderr}`;
       const warnings = log.split("\n").filter((line) => /missing modelProvider/.test(line));
       expect(warnings, warnings.join("\n")).toEqual([]);
+      expect((report.diagnostics ?? []).filter((diagnostic) => /modelProvider/.test(diagnostic.message ?? "")), inspectOutput).toEqual([]);
     },
     REGRESSION_TIMEOUT_MS,
   );

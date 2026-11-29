@@ -254,7 +254,10 @@ export function registerAdapters(api: OpenClawPluginApi, adapters: readonly CliA
           return outcome;
         }
       : undefined;
-    api.registerCliBackend(buildCliBackend(adapter, { settings, warn, debug, pool, ...(sweepAndReport ? { sweep: sweepAndReport } : {}) }));
+    const hostVersion = typeof api.runtime?.version === "string" ? api.runtime.version : undefined;
+    api.registerCliBackend(
+      buildCliBackend(adapter, { settings, warn, debug, pool, ...(hostVersion ? { hostVersion } : {}), ...(sweepAndReport ? { sweep: sweepAndReport } : {}) }),
+    );
     // The Control UI's provider list and `models auth login` read the provider's auth methods.
     // An adapter with a quota reader also offers OpenClaw's usage surfaces a plan-quota snapshot.
     // Only a full load serves turns; a setup-mode load must not replace the live pool.

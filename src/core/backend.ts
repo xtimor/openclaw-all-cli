@@ -17,6 +17,24 @@ export function backendIdFor(adapter: CliAdapter): string {
   return `${adapter.id}-cli`;
 }
 
+/**
+ * The first OpenClaw version checked to keep a CLI backend that names its own id as its model provider out of its
+ * CLI-runtime provider list (`listCliRuntimeProviderIds` keeps only bindings whose runtime differs from the provider;
+ * 2026.11.10 and 2026.11.11 do). OpenClaw 2026.10.3 and 2026.10.34 list every binding's runtime, so there the field
+ * makes the backend id a runtime alias and the configure wizard's model picker hides that provider's models (bug 37, #110).
+ */
+export const OWN_MODEL_PROVIDER_FROM = "2026.11.10";
+
+/** Whether a backend may name its own id as its model provider on this OpenClaw version; false when the version is unknown. */
+export function namesOwnModelProvider(hostVersion: string | undefined): boolean {
+  const parse = (text: string) => /^(\d+)\.(\d+)\.(\d+)/.exec(text.trim())?.slice(1).map(Number);
+  const found = hostVersion ? parse(hostVersion) : undefined;
+  const floor = parse(OWN_MODEL_PROVIDER_FROM)!;
+  if (!found) return false;
+  for (let i = 0; i < 3; i += 1) if (found[i] !== floor[i]) return found[i]! > floor[i]!;
+  return true;
+}
+
 /** Marker OpenClaw stores in place of a key when the CLI's own login counts as auth. */
 export function nativeAuthMarkerFor(adapter: CliAdapter): string {
   return `openclaw:${backendIdFor(adapter)}-native-auth`;
@@ -40,6 +58,8 @@ export type BuildBackendOptions = {
    * installed for a key that is gone (plan 27). Absent: nothing is swept.
    */
   sweep?: (trigger?: SweepTrigger) => Promise<SweepOutcome>;
+  /** The OpenClaw version the backend registers with (`api.runtime.version`). Decides `modelProvider`. */
+  hostVersion?: string;
 };
 
 /**
@@ -54,9 +74,11 @@ export function buildCliBackend(adapter: CliAdapter, options: BuildBackendOption
   return {
     id: backendIdFor(adapter),
     // The canonical model provider of the backend's models: its own (they are listed as `<id>/<model>`; a CLI
-    // like this one runs models of many vendors, so no API provider fits). OpenClaw 2026.11 warns about a backend
-    // without one and skips its provider-to-runtime binding.
-    modelProvider: backendIdFor(adapter),
+    // like this one runs models of many vendors, so no API provider fits). OpenClaw warns about a backend without one
+    // from 2026.10.9 on (`plugins inspect --runtime`, `plugins doctor`; on 2026.11 also the Gateway log; #51,
+    // openclaw/openclaw#172969) and skips its provider-to-runtime binding. Only on a host that keeps such a self
+    // binding out of its runtime alias list (OWN_MODEL_PROVIDER_FROM): an older one would hide the models (bug 37).
+    ...(namesOwnModelProvider(options.hostVersion) ? { modelProvider: backendIdFor(adapter) } : {}),
     // P19: the host's live-test defaults, read only by its own tests, never at runtime.
     ...(flags.liveTest
       ? {

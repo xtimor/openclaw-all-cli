@@ -22,9 +22,17 @@ const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 describe("cursor-cli backend", () => {
   const backend = buildCliBackend(cursorAdapter, { settings: {} });
 
-  it("names its own provider as the canonical model provider, the one its models are listed under (bug 37)", () => {
-    // OpenClaw 2026.11 warns about a CLI backend without one and skips its provider-to-runtime binding.
-    expect(backend.modelProvider).toBe(backend.id);
+  it("names its own provider as the canonical model provider only on a host that keeps that binding out of its runtime aliases (bug 37)", () => {
+    // OpenClaw warns about a CLI backend without one from 2026.10.9 on. Before 2026.11.10 (checked: 2026.10.3, 2026.10.34)
+    // the host lists the binding's runtime as a CLI runtime alias, and its model picker hides that provider's models.
+    const on = (hostVersion?: string) => buildCliBackend(cursorAdapter, { settings: {}, ...(hostVersion ? { hostVersion } : {}) });
+    expect(on("2026.11.10").modelProvider).toBe("cursor-cli");
+    expect(on("2026.11.11").modelProvider).toBe("cursor-cli");
+    expect(on("2027.1.0").modelProvider).toBe("cursor-cli");
+    for (const older of ["2026.11.9", "2026.10.34", "2026.10.3", "not-a-version", undefined]) {
+      expect(on(older), String(older)).not.toHaveProperty("modelProvider");
+    }
+    expect(backend).not.toHaveProperty("modelProvider");
   });
 
   it("registers as cursor-cli with the flags the manifest implies", () => {
@@ -346,6 +354,27 @@ describe("operations wiring (P17, P19)", () => {
     expect(warnings.some((m) => m.includes("corrupt"))).toBe(true);
   });
 
+  it("registers the backend with modelProvider by the host's runtime version (bug 37)", () => {
+    const registered = (runtime?: { version?: unknown }) => {
+      const backends: Backend[] = [];
+      registerAdapters(
+        {
+          pluginConfig: {},
+          registerProvider: () => {},
+          logger: { warn: () => {} },
+          registerCliBackend: (b: Backend) => backends.push(b),
+          ...(runtime ? { runtime } : {}),
+        } as never,
+        ADAPTERS,
+      );
+      return backends[0]!;
+    };
+    expect(registered({ version: "2026.11.11" }).modelProvider).toBe("cursor-cli");
+    expect(registered({ version: "2026.10.3" })).not.toHaveProperty("modelProvider");
+    expect(registered({ version: 20261111 })).not.toHaveProperty("modelProvider");
+    expect(registered()).not.toHaveProperty("modelProvider");
+  });
+
   it("closes busy and idle processes when the plugin unloads, and refuses new turns", async () => {
     const hooks: { dispose: Array<() => unknown>; services: Array<{ id: string; stop: () => unknown }> } = { dispose: [], services: [] };
     const backends: Backend[] = [];
@@ -521,8 +550,6 @@ describe("backend fields by parity row (AD-10)", () => {
 
   const STRUCTURAL = [
     "id",
-    // Bug 37: the canonical model provider of the backend's models, its own id; not a row's.
-    "modelProvider",
     "nativeToolMode",
     "parseJsonlEvent",
     "prepareExecution",
