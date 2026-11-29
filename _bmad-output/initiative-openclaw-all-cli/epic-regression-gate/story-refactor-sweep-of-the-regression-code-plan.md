@@ -3,7 +3,7 @@ title: 'Refactor sweep of the regression code'
 type: 'refactor'
 ticket: '10'
 created: '2026-11-29'
-status: 'in-review'
+status: done
 baseline_revision: 'bf2ea7ffc2eb7fec07b6918003ecb20a648bd3e5'
 route: 'full'
 route_source: 'auto'
@@ -206,3 +206,10 @@ Two first tries stayed green and were replaced: emptying only the streamed text 
 - Not red under a plugin revert, case by case: #80 old path shows the bug's original condition (OpenClaw 2026.11 refuses `plugins update` while the Gateway runs), a host behavior with no plugin fix; its plugin side, the README path, is #80 new path. key-actions Remove key: the removal is OpenClaw's own (`models.authLogout`; `src/core/provider-auth.ts`: "OpenClaw's own Remove key removes the profile"), and the plugin has no code on that path; its plugin side is that the key is saved as an auth-store profile at all (#39's fix), and with that fix reverted (u2) the case is red at its first step ("the card does not list the saved key"), before Remove key.
 
 The scratch tooling is outside the repo (`m410/mutate.py`, `m410/mutrun.sh` in the session scratchpad).
+
+## Auto Run Result
+
+- Status: done (2026-11-29).
+- Review: quick review pass 1 (one context-free reviewer, 6 findings; 5 patched, the actionlint finding closed by the CI job passing with shellcheck on).
+- Proof: CI green on 13abd04 (actionlint, check, Gateway and UI tiers on 2026.10.3 and 2026.11.12); mutation table above on the final code.
+- Left: the PROVIDER_LABEL check in `openclaw models auth login` stays deferred (needs a TTY harness).
