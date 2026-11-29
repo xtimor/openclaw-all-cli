@@ -270,7 +270,9 @@ describe("turn timing line on the fake cursor-agent", () => {
           JSON.stringify({ method: entry.method, params: entry.method === "initialize" ? undefined : entry.params })
             // The proxy's port and token differ per run.
             .replace(/127\.0\.0\.1:\d+/g, "127.0.0.1:PORT")
-            .replace(/Bearer [0-9a-f]+/g, "Bearer TOKEN"),
+            .replace(/Bearer [0-9a-f]+/g, "Bearer TOKEN")
+            // So does the fake's chat id, as Cursor's does.
+            .replace(/fake-session-[0-9a-f]+/g, "fake-session-ID"),
         );
     expect(wire(withLog)).toEqual(wire(withoutLog));
   });

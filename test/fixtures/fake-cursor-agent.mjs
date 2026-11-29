@@ -50,6 +50,7 @@
 //                               agent's process group and outlives the agent when only the agent is stopped. It is logged as
 //                               `{event:"worker", pid}` in FAKE_CURSOR_LOG. It exits by itself after FAKE_CURSOR_WORKER_LIFETIME_MS (default 120000).
 //   FAKE_CURSOR_WORKER_IGNORE_TERM=1  the worker ignores SIGTERM (only SIGKILL stops it)
+//   FAKE_CURSOR_SESSION_ID=<id> `session/new` names its chat <id> (default: a new `fake-session-<8 hex>` per chat)
 //   FAKE_CURSOR_LOAD_RENAMES=1  `session/load` answers with `sessionId: "<id>-moved"`, the way an agent that moved the chat would
 //   FAKE_CURSOR_TMP_LOGS=1      like cursor-agent 2026.11.11: every run writes its log to `<temp dir>/cursor-agent-logs-<uid>/session-<pid>.log`
 //                               (the temp dir from TMPDIR, as Node's os.tmpdir() reads it) and logs `{event:"tmp-log", dir}`
@@ -159,7 +160,6 @@ const saveSession = (id, session) => {
   if (storeDir) writeFileSync(storeFile(id), JSON.stringify({ history: session.history }));
 };
 const sessions = new Map();
-let nextSession = 1;
 let nextRequestId = 1000;
 const waitingForClient = new Map();
 const cancelled = new Set();
@@ -474,7 +474,8 @@ rl.on("line", (line) => {
         const error = JSON.parse(process.env.FAKE_CURSOR_NEW_ERROR);
         return fail(id, error.code, error.message, error.data);
       }
-      const sessionId = storeDir ? `fake-session-${randomUUID().slice(0, 8)}` : `fake-session-${nextSession++}`;
+      // A unique ID per chat, with or without a store, like real Cursor: two processes never name two chats alike.
+      const sessionId = process.env.FAKE_CURSOR_SESSION_ID ?? `fake-session-${randomUUID().slice(0, 8)}`;
       const session = { model: process.env.FAKE_CURSOR_DEFAULT_MODEL ?? "default[]", mode: process.env.FAKE_CURSOR_START_MODE ?? "agent", prompts: 0, history: [] };
       sessions.set(sessionId, session);
       mcpServers.set(sessionId, params.mcpServers ?? []);

@@ -117,16 +117,12 @@ describe("system prompt delivery (P12)", () => {
 
   it("gives a side question the block every time and never touches the chat's delivery", async () => {
     const { agentDir, log } = fresh("side");
-    // No store: the main chat and every side question's throwaway chat get the same native id.
     const first = await turn(agentDir, log, "say:one", { systemPrompt: S });
     const other = `${S}\nextra side-question prompt`;
     const side = { executionMode: "side-question" as const };
     const btw1 = await turn(agentDir, log, "say:btw1", { ...side, systemPrompt: other });
     await turn(agentDir, log, "say:btw2", { ...side, systemPrompt: other });
     expect(btw1.sessionId).toBeUndefined();
-    // The side questions' discard removed their chat's directory, which only this fake shares with the main chat (one
-    // id for all). Real Cursor gives every chat its own id: put the main chat's directory back, so the resume finds it.
-    mkdirSync(join(homeDirFor(agentDir, "cursor-cli"), "acp-sessions", first.sessionId!), { recursive: true });
     await turn(agentDir, log, "say:two", { sessionId: first.sessionId!, useResume: true, systemPrompt: S });
     const sent = prompts(log);
     expect(sent[1]).toBe(`${systemPromptBlock(other)}\n\nsay:btw1`);
@@ -258,9 +254,10 @@ describe("system prompt delivery (P12)", () => {
   it("keeps a delivery per agent home: two agents with the same native id each get the block", async () => {
     const a = fresh("home-a");
     const b = fresh("home-b");
-    const first = await turn(a.agentDir, a.log, "say:a", { systemPrompt: S });
-    const second = await turn(b.agentDir, b.log, "say:b", { systemPrompt: S });
-    // The fake numbers its sessions per process, so both homes hold the same native id.
+    // Both homes' agents name their chat alike.
+    const env = { FAKE_CURSOR_SESSION_ID: "fake-session-same" };
+    const first = await turn(a.agentDir, a.log, "say:a", { systemPrompt: S, env });
+    const second = await turn(b.agentDir, b.log, "say:b", { systemPrompt: S, env });
     expect(second.sessionId).toBe(first.sessionId);
     expect(prompts(a.log)[0]).toContain(systemPromptBlock(S));
     expect(prompts(b.log)[0]).toContain(systemPromptBlock(S));

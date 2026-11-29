@@ -176,6 +176,16 @@ export function capabilityMismatch(displayName: string, missing: readonly Requir
   });
 }
 
+/**
+ * The one `session_expired` error for a resume of a chat the CLI does not have, built by the core (before it opens a
+ * process) and by a transport whose load failed. The message names "session not found", the words the host classifies
+ * the failure by. `detail`: what the CLI said, when it said anything.
+ */
+export function sessionNotFound(sessionId: string, detail?: string, options?: { cause?: unknown }): CliError {
+  const message = `CLI session not found: the CLI does not know session "${sessionId}" in this agent's home (the chat belongs to another agent or was deleted), so it cannot resume.`;
+  return new CliError({ code: "session_expired", message: detail ? `${message} ${detail}` : message }, options);
+}
+
 /** Builds a manifest where every row is undecided; an adapter overrides the rows it knows. */
 export function createManifest(
   minVersion: string,
@@ -608,8 +618,9 @@ export interface CliAdapter {
   /**
    * Optional. Whether the CLI has a native chat stored under this id in the home the env names: `false` only when
    * the store is there and the chat is not (deleted, or another home's), `undefined` when the adapter cannot tell.
-   * The core asks it before a resume registers the turn with the host: a lost chat then fails as `session_expired`
-   * before the run's MCP grant is used, so the host's fresh retry can still register it (P15). Never throws.
+   * The core asks it before a resume opens a CLI process or registers the turn with the host: a lost chat then fails
+   * as `session_expired` before the run's MCP grant is used, so the host's fresh retry can still register it (P15).
+   * Should never throw; the core counts a throw or a rejection as "cannot tell".
    */
   sessionStored?(params: { env: Record<string, string>; sessionId: string }): Promise<boolean | undefined>;
 }

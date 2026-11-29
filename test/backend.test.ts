@@ -121,7 +121,7 @@ describe("cursor-cli backend", () => {
 
   it("runs a prepared turn end to end against an ACP agent", async () => {
     const { events } = await runTurn(join(scratch, "end-to-end"));
-    expect(events.at(-1)).toMatchObject({ kind: "result", text: "pong", sessionId: "fake-session-1" });
+    expect(events.at(-1)).toMatchObject({ kind: "result", text: "pong", sessionId: expect.stringMatching(/^fake-session-[0-9a-f]{8}$/) });
   });
 
   it("starts a fresh chat's first prompt with the continuity note (P15)", async () => {

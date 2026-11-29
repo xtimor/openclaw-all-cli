@@ -265,8 +265,7 @@ describe("cursor adapter", () => {
       const dir = mkdtempSync(join(tmpdir(), "oac-cursor-"));
       try {
         const sessions = join(dir, "acp-sessions");
-        mkdirSync(join(sessions, "fake-session-1"), { recursive: true });
-        writeFileSync(join(sessions, "fake-session-1", "store.db"), "x");
+        // The fake makes the listing's own chat folder (a new id), as Cursor does; only that one goes.
         mkdirSync(join(sessions, "other-session"), { recursive: true });
         await list({ CURSOR_CONFIG_DIR: dir });
         expect(readdirSync(sessions)).toEqual(["other-session"]);
@@ -308,9 +307,10 @@ describe("cursor adapter", () => {
       const home = mkdtempSync(join(tmpdir(), "oac-cursor-"));
       try {
         const sessions = join(home, ".cursor", "acp-sessions");
-        mkdirSync(join(sessions, "fake-session-1"), { recursive: true });
+        // The fake makes chat folders only under CURSOR_CONFIG_DIR, so the listing's chat folder is made here, under its id.
+        mkdirSync(join(sessions, "listing-session"), { recursive: true });
         mkdirSync(join(sessions, "other-session"), { recursive: true });
-        const { CURSOR_CONFIG_DIR: _unused, ...env } = fakeEnv({ HOME: home });
+        const { CURSOR_CONFIG_DIR: _unused, ...env } = fakeEnv({ HOME: home, FAKE_CURSOR_SESSION_ID: "listing-session" });
         await cursorAdapter.listModels({ command: FAKE_CURSOR_AGENT, args: cursorAdapter.launchArgs, env });
         expect(readdirSync(sessions)).toEqual(["other-session"]);
       } finally {

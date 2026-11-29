@@ -56,15 +56,16 @@ describeRegression("Gateway scenarios: a lost Cursor chat (P15)", () => {
   const turn = (key: string, message: string) =>
     openclawAsync(["agent", "--session-key", key, "--message", message, "--json"], { timeoutMs: 180_000, env: { OPENCLAW_GATEWAY_PORT: String(port) } });
 
-  // Backlog bug 36 (no GitHub issue yet): the resume of a lost chat reached `session/load` after the run had registered
-  // its live session with the host; the failed load closed the handle, the host revoked the run's MCP grant, and the
-  // host's fresh retry (same run, with its history prompt) then failed with "CLI MCP client grant is no longer valid".
-  // The plugin now fails such a resume as session_expired before it registers or starts anything. That the turn then
-  // answers from the host's history needs the host's half too (its retry is refused on OpenClaw 2026.10.3 and
+  // Bug 36 (#109): the resume of a lost chat reached `session/load` after the run had registered its live session with
+  // the host; the failed load closed the handle, the host revoked the run's MCP grant, and the host's fresh retry (same
+  // run, with its history prompt) then failed with "CLI MCP client grant is no longer valid". The plugin now fails such
+  // a resume as session_expired before the ACP process starts and before the run registers with the host. That the turn
+  // then answers from the host's history needs the host's half too (its retry never runs on OpenClaw 2026.10.3 and
   // 2026.11.11: the binding clear compares a stale cached session entry); the live check
-  // test/live/history-continuity.live.test.ts (c) asserts that outcome.
+  // test/live/history-continuity.live.test.ts (c) asserts that outcome. What this scenario can tell apart on these hosts
+  // is what happens before the host's retry: no ACP process for the lost chat and no live session registered for it.
   it(
-    "bug 36: a resume of a chat the CLI lost fails as session_expired before a CLI process starts, so the run's MCP grant stays usable",
+    "bug 36: a resume of a chat the CLI lost fails as session_expired with no ACP process, no session/load, and no live session registered with the host",
     async () => {
       const id = randomUUID().slice(0, 8);
       const key = `agent:main:regression-lost-${id}`;
@@ -90,15 +91,23 @@ describeRegression("Gateway scenarios: a lost Cursor chat (P15)", () => {
       const log = gatewayLog(gateway!);
       const hostLines = log
         .split("\n")
-        .filter((line) => /session_expired|fresh retry|recovery retry|terminal failure|grant/i.test(line))
+        .filter((line) => /session_expired|fresh retry|recovery retry|terminal failure|grant|live session start/i.test(line))
         .join("\n");
       const evidence = `next turn: exit ${next.status}\n${next.stdout.slice(0, 1_500)}\n${next.stderr.slice(0, 1_500)}\n--- fake after the restart: ${JSON.stringify(methods)}\n--- Gateway log:\n${hostLines}`;
       // The host classified the failure as a lost chat.
       expect(log, evidence).toMatch(/reason=session_expired/);
-      // No CLI process loaded the lost chat: the plugin failed the resume before it registered the run or started one.
+      // A host whose fresh retry runs (a later OpenClaw) may start one new chat for it: with `session/new`, never a load.
+      const retried = /cli session recovery retry/.test(log);
+      // No CLI process loaded the lost chat, and none started for it: the plugin failed the resume before it opened the
+      // ACP process (the old build started one, sent `initialize`, then `session/load`).
       expect(methods.filter((line) => line.endsWith("session/load")), evidence).toEqual([]);
+      expect(methods.filter((line) => line.endsWith(" initialize")).length, evidence).toBe(retried ? 1 : 0);
+      // Nothing registered with the host for the lost chat: the host logs `cli live session start` at each registration
+      // (the old build registered the run, then failed the load and closed it).
+      const starts = log.split("\n").filter((line) => line.includes("cli live session start: provider=cursor-cli"));
+      expect(starts.length, evidence).toBe(retried ? 1 : 0);
       expect(log, evidence).not.toMatch(/CLI MCP client grant is no longer valid/);
-      process.stderr.write(`bug 36 scenario: next turn exit ${next.status}; host retry ran: ${/cli session recovery retry/.test(log)}\n`);
+      process.stderr.write(`bug 36 scenario: next turn exit ${next.status}; host retry ran: ${retried}\n`);
     },
     REGRESSION_TIMEOUT_MS,
   );

@@ -36,7 +36,7 @@ There are two halves, and both block the retry:
 1. **Plugin half**
    **Given** a resume of a chat whose folder is missing from an existing Cursor chat store
    **When** the turn starts
-   **Then** it fails as `session_expired` before it registers with the host or starts `cursor-agent`, so the run's MCP grant stays usable
+   **Then** it fails as `session_expired` with no ACP process and no `session/load` (only the `cursor-agent --version` check may run first), and before it registers with the host, so the run's MCP grant stays usable
 2. **Outcome**
    **Given** the reproduction
    **When** the next turn runs
@@ -49,4 +49,5 @@ There are two halves, and both block the retry:
 
 ## Notes
 
-- No GitHub issue yet. A draft for the upstream OpenClaw issue is in the plan's Implementation Notes.
+- Issue: #109
+- A draft for the upstream OpenClaw issue is in the plan's Implementation Notes. Until OpenClaw fixes its half, criterion 2 is not met; how to carry the red live check (c) is the owner's decision.

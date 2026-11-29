@@ -26,7 +26,7 @@ import {
   structuredOutputNote,
 } from "./turn-prompt.ts";
 import { ToolLedger } from "./tool-ledger.ts";
-import { CliError, type CliAdapter, type NormalizedEvent } from "./ports.ts";
+import { CliError, sessionNotFound, type CliAdapter, type NormalizedEvent } from "./ports.ts";
 import type { CliBackendExecute, ExecuteContext, LiveSessionCapability } from "./sdk-types.ts";
 
 export { CONTINUITY_NOTE, HOST_SHELL_ARG } from "./turn-prompt.ts";
@@ -225,21 +225,23 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
   }
 
   /**
-   * A resume of a chat the CLI no longer has fails here, as `session_expired`, before anything is registered with the
-   * host (P15, bug 36). Failing later, at `session/load`, closes the registered handle, and the host then revokes the
-   * run's MCP grant, which its fresh retry (the same run, with its history prompt) needs. The message names "session
-   * not found", the words the host classifies by, as the transport's own load error does. A chat the adapter cannot
-   * vouch for either way goes on to the load, as before.
+   * A resume of a chat the CLI no longer has fails here, as `session_expired`, before the ACP process starts (no
+   * `session/load`) and before anything is registered with the host (P15, bug 36). Only the version check
+   * (`--version`, its own short process, once per command) runs before it. Failing later, at `session/load`, closes the
+   * registered handle, and the host then revokes the run's MCP grant, which its fresh retry (the same run, with its
+   * history prompt) needs. The error is the transport's own load error (`sessionNotFound`). A chat the adapter cannot
+   * vouch for either way, and an adapter that throws or rejects, goes on to the load, as before.
    */
   async function ensureChatStored(ctx: ExecuteContext): Promise<void> {
     const sessionId = modeOf(ctx) === "agent" && ctx.useResume ? ctx.sessionId : undefined;
     if (!sessionId || !adapter.sessionStored) return;
-    const stored = await adapter.sessionStored({ env: processEnv(ctx), sessionId }).catch(() => undefined);
-    if (stored !== false) return;
-    throw new CliError({
-      code: "session_expired",
-      message: `CLI session not found: the CLI does not know session "${sessionId}" in this agent's home (the chat belongs to another agent or was deleted), so it cannot resume.`,
-    });
+    let stored: boolean | undefined;
+    try {
+      stored = await adapter.sessionStored({ env: processEnv(ctx), sessionId });
+    } catch {
+      stored = undefined;
+    }
+    if (stored === false) throw sessionNotFound(sessionId);
   }
 
   /** A process opened for this turn, or the record that says why it could not be. */

@@ -36,7 +36,7 @@ describeRegression("Gateway scenarios: cursor-agent processes per chat", () => {
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "oac-regression-process-"));
     // A chat store gives every Cursor chat its own ID, as real Cursor does. Without it each fake process names its first
-    // chat `fake-session-1`, and the plugin's chat registry closes the process that held that ID before (one process per chat).
+    // chat a unique ID too; the store also lets a resume load the chat it named.
     mkdirSync(join(root, "store"));
     fake = fakeCommand(root, "cursor-agent", { FAKE_CURSOR_STORE: join(root, "store") });
     configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": "cursor-cli/auto" });

@@ -1710,7 +1710,7 @@ describe("createExecute reuse key and resume (AD-5, AD-13)", () => {
     expect(parsed(records)).toEqual([{ kind: "result", errorText: expect.stringContaining("session not found") }]);
   });
 
-  it("fails a resume of a chat the CLI no longer stores as session_expired before it registers the run or opens a process (bug 36)", async () => {
+  it("fails a resume of a chat the CLI no longer stores as session_expired before the ACP process starts or the run registers (bug 36)", async () => {
     const { adapter, opens, versionChecks } = makeAdapter();
     const asked: Array<{ env: Record<string, string>; sessionId: string }> = [];
     adapter.sessionStored = async (params) => {
@@ -1724,7 +1724,8 @@ describe("createExecute reuse key and resume (AD-5, AD-13)", () => {
       is_error: true,
       event: { kind: "error", error: { code: "session_expired", message: expect.stringContaining("session not found") } },
     });
-    // Asked in the turn's home, after the version check, and before anything the host's grant hangs on.
+    // Asked in the turn's home, after the version check (its own short process), and before the ACP process and anything
+    // the host's grant hangs on.
     expect(asked).toEqual([{ env: expect.objectContaining({ ACME_HOME: HOME.env.ACME_HOME }), sessionId: "lost-1" }]);
     expect(versionChecks).toHaveLength(1);
     expect(opens).toEqual([]);
@@ -1745,6 +1746,32 @@ describe("createExecute reuse key and resume (AD-5, AD-13)", () => {
       await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "kept-1", executionMode: "side-question" }));
       expect(asked).toEqual(["kept-1"]);
     }
+  });
+
+  it("counts an adapter that rejects, throws at once, or answers without a promise as cannot tell, and goes on to the load (bug 36)", async () => {
+    const answers: Array<[string, CliAdapter["sessionStored"]]> = [
+      ["rejects", async () => Promise.reject(new Error("store unreadable"))],
+      [
+        "throws",
+        (() => {
+          throw new Error("store unreadable");
+        }) as CliAdapter["sessionStored"],
+      ],
+      ["plain true", (() => true) as unknown as CliAdapter["sessionStored"]],
+    ];
+    for (const [name, sessionStored] of answers) {
+      const { adapter, opens } = makeAdapter();
+      adapter.sessionStored = sessionStored;
+      const records = await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "kept-1" }));
+      expect(opens.map((open) => open.resumeSessionId), name).toEqual(["kept-1"]);
+      expect(records.at(-1), name).toMatchObject({ type: "result", is_error: false });
+    }
+    // A plain `false` still counts as lost.
+    const { adapter, opens } = makeAdapter();
+    adapter.sessionStored = (() => false) as unknown as CliAdapter["sessionStored"];
+    const records = await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "lost-1" }));
+    expect(opens).toEqual([]);
+    expect(records.at(-1)).toMatchObject({ event: { error: { code: "session_expired" } } });
   });
 
   describe("two processes, one chat", () => {
