@@ -8,10 +8,10 @@ baseline_revision: '593a8ab751e9b322474af3ca856949219d6c6041'
 route: 'oneshot'
 route_source: 'auto'
 risk: 'low'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'coordinator'
+lenses_ran: [quick]
+review_loop_iteration: 1
 followup_review_recommended: false
 context: []
 warnings: []
