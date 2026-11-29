@@ -39,8 +39,10 @@ case "$1" in
         esac ;;
     esac ;;
   pack)
+    # A real gzip tarball with package/package.json, as npm packs it: publish reads the version inside it.
     dest=out; [ "$2" = "--pack-destination" ] && dest="$3"
-    printf 'tarball of %s' "$(cat package.json)" >"$dest/openclaw-all-cli-stub.tgz" ;;
+    stage="$(mktemp -d)"; mkdir -p "$stage/package"; cp package.json "$stage/package/package.json"
+    tar -czf "$dest/openclaw-all-cli-stub.tgz" -C "$stage" package; rm -rf "$stage" ;;
   publish) [ "\${STUB_PUBLISH_FAIL:-0}" = 1 ] && { echo "npm error 404 OIDC token exchange failed" >&2; exit 1; }; exit 0 ;;
   stage) exit 0 ;;
   install)
@@ -67,7 +69,7 @@ if [ -n "$cfg" ] && [ -f "$cfg" ]; then conf="$(cat "$cfg") mode=$(stat -c %a "$
 echo "clawhub $* | config=$conf gh=\${GH_TOKEN:-} oidc=\${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} env=\${CLAWHUB_TOKEN:-}" >>"$STUB_LOG"
 case "$1 $2" in
   "package publish")
-    version="$(sed -n 's/.*"version":"\\([^"]*\\)".*/\\1/p' "$3")"
+    version="$(tar -xzOf "$3" package/package.json | sed -n 's/.*"version":"\\([^"]*\\)".*/\\1/p')"
     sha="$(sha256sum "$3" | cut -d' ' -f1)"
     if [[ " $* " == *" --dry-run "* ]]; then
       [ "\${STUB_CLAWHUB_DRY_FAIL:-0}" = 1 ] && { echo "Error: openclaw.build.openclawVersion is required" >&2; exit 1; }
@@ -171,23 +173,58 @@ interface Outcome {
   packageJson: string;
   /** What `gh release create --notes-file` was given; empty when the notes were generated. */
   notes: string;
+  /** The prepare job's own summary. */
+  prepareSummary: string;
+  /** What prepare wrote to GITHUB_OUTPUT. */
+  outputs: Record<string, string>;
 }
 
 let counter = 0;
 
-/** Run the real script from a fresh project copy with the given env. */
-function release(env: Record<string, string>, changelog?: string): Outcome {
+/** What the regression gate hands publish: `pass` (default), a verdict file of its own, or none at all. */
+type Gate = "pass" | "none" | { gate: (prepared: Record<string, string>) => Record<string, unknown>; notes?: string };
+
+interface Phases {
+  /** Which way to run: `phases` (default; release.yml: prepare, the gate's file, publish) or `local` (no argument). */
+  mode?: "phases" | "local";
+  gate?: Gate;
+  /** Env for publish only, over the env both phases get. */
+  publishEnv?: Record<string, string>;
+}
+
+/** The `KEY=value` lines prepare wrote to GITHUB_OUTPUT. */
+function outputsOf(file: string): Record<string, string> {
+  const outputs: Record<string, string> = {};
+  if (!existsSync(file)) return outputs;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const at = line.indexOf("=");
+    if (at > 0) outputs[line.slice(0, at)] = line.slice(at + 1);
+  }
+  return outputs;
+}
+
+/**
+ * Run the real script from a fresh project copy with the given env, the way release.yml does: `prepare`, then (when it
+ * passed) a gate verdict for the prepared tarball, then `publish` with prepare's tag, dry_run, sha256 and the tarball.
+ * Both phases share the call log and the summary; the outcome's status is the last phase's.
+ */
+function release(env: Record<string, string>, changelog?: string, phases: Phases = {}): Outcome {
   const root = join(work, `case-${counter++}`);
   mkdirSync(join(root, "scripts"), { recursive: true });
   copyFileSync(join(ROOT, "scripts", "release.sh"), join(root, "scripts", "release.sh"));
   chmodSync(join(root, "scripts", "release.sh"), 0o755);
   copyFileSync(join(ROOT, "scripts", "changelog.mjs"), join(root, "scripts", "changelog.mjs"));
+  copyFileSync(join(ROOT, "scripts", "release-gate.mjs"), join(root, "scripts", "release-gate.mjs"));
+  // release-gate.mjs reads result rows through regression-rows.mjs (shared with the release loop, which it does not import).
+  copyFileSync(join(ROOT, "scripts", "regression-rows.mjs"), join(root, "scripts", "regression-rows.mjs"));
   if (changelog !== undefined) writeFileSync(join(root, "CHANGELOG.md"), changelog);
   writeFileSync(join(root, "package.json"), ORIGINAL_PACKAGE_JSON);
   const log = join(root, "calls.log");
   const summaryFile = join(root, "summary.md");
+  const outputFile = join(root, "github-output.txt");
+  const prepareSummaryFile = join(root, "prepare-summary.md");
   writeFileSync(log, "");
-  const run = spawnSync("bash", [join(root, "scripts", "release.sh")], {
+  const runPhase = (args: string[], extra: Record<string, string>) => spawnSync("bash", [join(root, "scripts", "release.sh"), ...args], {
     cwd: root,
     encoding: "utf8",
     env: {
@@ -206,18 +243,56 @@ function release(env: Record<string, string>, changelog?: string): Outcome {
       GH_TOKEN: "gh_JOB_TOKEN",
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc_REQUEST_TOKEN",
       ...env,
+      ...extra,
     },
   });
   const outDir = join(root, "out");
+  let status: number | null;
+  let stdout = "";
+  let stderr = "";
+  if (phases.mode === "local") {
+    const run = runPhase([], {});
+    ({ status, stdout, stderr } = run);
+  } else {
+    // Its own job in release.yml, so its own summary.
+    const prepare = runPhase(["prepare"], { GITHUB_OUTPUT: outputFile, GITHUB_STEP_SUMMARY: prepareSummaryFile });
+    ({ status, stdout, stderr } = prepare);
+    if (prepare.status === 0) {
+      const prepared = outputsOf(outputFile);
+      const gate = phases.gate ?? "pass";
+      const gateDir = join(root, "gate");
+      mkdirSync(gateDir);
+      const gateEnv: Record<string, string> = {};
+      if (gate !== "none") {
+        const verdict = gate === "pass" ? { verdict: "pass", overridden: false, reason: "", sha256: prepared.sha256, version: prepared.version, line: "passed: every tier is green on the release tarball" } : gate.gate(prepared);
+        writeFileSync(join(gateDir, "gate.json"), JSON.stringify(verdict));
+        writeFileSync(join(gateDir, "gate-notes.md"), gate === "pass" ? "" : (gate.notes ?? ""));
+        gateEnv.RELEASE_GATE = join(gateDir, "gate.json");
+      }
+      const publish = runPhase(["publish"], {
+        RELEASE_TAG: prepared.tag ?? "",
+        DRY_RUN: prepared.dry_run ?? "",
+        RELEASE_SHA256: prepared.sha256 ?? "",
+        RELEASE_TGZ: outDir,
+        ...gateEnv,
+        ...phases.publishEnv,
+      });
+      status = publish.status;
+      stdout += publish.stdout;
+      stderr += publish.stderr;
+    }
+  }
   return {
-    status: run.status,
-    stdout: run.stdout,
-    stderr: run.stderr,
+    status,
+    stdout,
+    stderr,
     calls: readFileSync(log, "utf8").split("\n").filter(Boolean),
     summary: existsSync(summaryFile) ? readFileSync(summaryFile, "utf8") : "",
     out: existsSync(outDir) ? readdirSync(outDir) : [],
     packageJson: readFileSync(join(root, "package.json"), "utf8"),
     notes: existsSync(`${log}.notes`) ? readFileSync(`${log}.notes`, "utf8") : "",
+    prepareSummary: existsSync(prepareSummaryFile) ? readFileSync(prepareSummaryFile, "utf8") : "",
+    outputs: outputsOf(outputFile),
   };
 }
 
@@ -297,11 +372,12 @@ describe("release.sh", () => {
       expect(o.stdout + o.stderr + o.summary).not.toContain(SECRET);
     });
 
-    it("fails before checks and staging, naming NPM_TOKEN, when the secret is missing", () => {
+    it("fails in publish before staging, naming NPM_TOKEN, when the secret is missing (prepare never sees it)", () => {
       const o = release(base);
       expect(o.status).not.toBe(0);
       expect(o.stderr).toContain("NPM_TOKEN");
-      expect(called(o, "ci-check")).toEqual([]);
+      expect(o.stdout).toContain("First release: the publish job needs the NPM_TOKEN secret");
+      expect(called(o, "ci-check")).toHaveLength(1);
       expect(published(o)).toEqual([]);
       expect(called(o, "gh ")).toEqual([]);
     });
@@ -379,7 +455,8 @@ describe("release.sh", () => {
       const [gh] = called(o, "gh release create");
       expect(gh).toContain("--target ccc");
       expect(gh).not.toContain("--verify-tag");
-      expect(called(o, "git ls-remote --tags origin refs/tags/v1.0.1")).toHaveLength(1);
+      // prepare and, hours later, publish both check that the tag is still new.
+      expect(called(o, "git ls-remote --tags origin refs/tags/v1.0.1")).toHaveLength(2);
     });
 
     it("first release: stages, then the release creates the tag", () => {
@@ -920,6 +997,208 @@ describe("release.sh", () => {
       expect(published(o)[0]!.match(file)?.[1]).toBe(called(o, "gh release create")[0]!.match(file)?.[1]);
       expect(o.out).toEqual(["openclaw-all-cli-stub.tgz"]);
     });
+  });
+});
+
+describe("release.sh phases and the regression gate (ticket 4.7)", () => {
+  const OVERRIDE_REASON = "history-continuity (c) is the upstream OpenClaw bug, not ours";
+  const OVERRIDE_NOTES = `### Released despite a red live tier\n\nThe live regression tier was red.\n\nReason: ${OVERRIDE_REASON}\n\nRed on OpenClaw 2026.10.3:\n\n- \`history-continuity.live.test.ts > (c) a lost cursor-cli chat gets the host's history prompt\`\n`;
+  const overridden: Gate = {
+    gate: (p) => ({ verdict: "pass", overridden: true, reason: OVERRIDE_REASON, sha256: p.sha256, version: p.version, line: `passed with the owner's override of the red live tier ("release despite red": ${OVERRIDE_REASON})` }),
+    notes: OVERRIDE_NOTES,
+  };
+  const real = { RELEASE_TAG: "v1.0.1", DRY_RUN: "false", STUB_PACKAGE: "exists" };
+  const CHANGELOG = "# Changelog\n\n## Unreleased\n\n## 1.0.1 - 2026-11-29\n\n### Fixed\n\n- A fix.\n";
+
+  it("prepare packs and checks, writes the outputs and its own summary, and publishes nothing", () => {
+    // No gate file, so the helper's publish refuses; prepare's part is what counts here.
+    const run = release(real, undefined, { gate: "none" });
+    expect(run.outputs.tag).toBe("v1.0.1");
+    expect(run.outputs.version).toBe("1.0.1");
+    expect(run.outputs.dry_run).toBe("false");
+    expect(run.outputs.tarball).toBe("openclaw-all-cli-stub.tgz");
+    expect(run.outputs.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(run.outputs.checks_seconds).toMatch(/^\d+$/);
+    expect(run.prepareSummary).toContain("Nothing is published yet");
+    expect(run.prepareSummary).toContain(run.outputs.sha256);
+    expect(called(run, "ci-check")).toHaveLength(1);
+    expect(published(run)).toEqual([]);
+    expect(called(run, "gh ")).toEqual([]);
+  });
+
+  it("an empty tag is computed once, in prepare; publish gets it and reads no tag list", () => {
+    const o = release({ RELEASE_TAG: "", RELEASE_EVENT: "workflow_dispatch", DRY_RUN: "true", STUB_REMOTE_TAGS: "v0.1.1" });
+    expect(o.status, o.stderr).toBe(0);
+    expect(o.outputs.tag).toBe("v0.1.2");
+    expect(called(o, "git ls-remote --tags --refs")).toHaveLength(1);
+    expect(o.summary).toContain("openclaw-all-cli 0.1.2");
+  });
+
+  for (const dry of ["true", "false"]) {
+    it(`publish without the gate's verdict publishes nothing (DRY_RUN=${dry})`, () => {
+      const o = release({ ...real, DRY_RUN: dry }, undefined, { gate: "none" });
+      expect(o.status).not.toBe(0);
+      expect(o.stderr).toContain("RELEASE_GATE");
+      expect(o.stderr).toContain("Release gate");
+      expect(published(o)).toEqual([]);
+      expect(called(o, "gh ")).toEqual([]);
+      expect(called(o, "clawhub ")).toEqual([]);
+    });
+  }
+
+  it("a red gate (verdict fail) publishes nothing, also with an override reason in it", () => {
+    const o = release(real, undefined, {
+      gate: { gate: (p) => ({ verdict: "fail", overridden: false, reason: OVERRIDE_REASON, sha256: p.sha256, version: p.version, line: "red: T2 Gateway — nothing is published" }) },
+    });
+    expect(o.status).not.toBe(0);
+    expect(o.stderr).toContain('the gate is "fail", not pass');
+    expect(o.stderr).toContain("nothing was published");
+    expect(published(o)).toEqual([]);
+    expect(called(o, "gh ")).toEqual([]);
+  });
+
+  it("a gate that passed another tarball or another version publishes nothing", () => {
+    const otherSha = release(real, undefined, { gate: { gate: (p) => ({ verdict: "pass", sha256: "f".repeat(64), version: p.version, line: "passed" }) } });
+    expect(otherSha.status).not.toBe(0);
+    expect(otherSha.stderr).toContain("not this tarball's");
+    expect(published(otherSha)).toEqual([]);
+    const otherVersion = release(real, undefined, { gate: { gate: (p) => ({ verdict: "pass", sha256: p.sha256, version: "1.0.0", line: "passed" }) } });
+    expect(otherVersion.status).not.toBe(0);
+    expect(otherVersion.stderr).toContain("not 1.0.1");
+    expect(published(otherVersion)).toEqual([]);
+  });
+
+  it("a tarball that is not the prepared one (sha256) or not the tag's version publishes nothing", () => {
+    const sha = release(real, undefined, { publishEnv: { RELEASE_SHA256: "0".repeat(64) } });
+    expect(sha.status).not.toBe(0);
+    expect(sha.stderr).toContain("is not the prepared one");
+    expect(published(sha)).toEqual([]);
+    const version = release(real, undefined, { publishEnv: { RELEASE_TAG: "v1.0.2" } });
+    expect(version.status).not.toBe(0);
+    expect(version.stderr).toContain('holds version "1.0.1", not 1.0.2');
+    expect(published(version)).toEqual([]);
+    const missing = release(real, undefined, { publishEnv: { RELEASE_TGZ: "/nonexistent/x.tgz" } });
+    expect(missing.status).not.toBe(0);
+    expect(published(missing)).toEqual([]);
+  });
+
+  it("publish never computes a tag", () => {
+    const o = release(real, undefined, { publishEnv: { RELEASE_TAG: "" } });
+    expect(o.status).not.toBe(0);
+    expect(o.stderr).toContain("publish needs the tag prepare computed");
+    expect(published(o)).toEqual([]);
+  });
+
+  it("green gate, dry run: npm publish --dry-run on the prepared tarball; the summary names the gate", () => {
+    const o = release({ ...real, DRY_RUN: "true" });
+    expect(o.status, o.stderr).toBe(0);
+    expect(published(o)).toHaveLength(1);
+    expect(published(o)[0]).toContain(`${join("out", "openclaw-all-cli-stub.tgz")} --dry-run`);
+    expect(o.summary).toContain("- Regression gate: passed: every tier is green on the release tarball");
+    expect(o.summary).toContain(`sha256: \`${o.outputs.sha256}\``);
+    expect(called(o, "gh ")).toEqual([]);
+  });
+
+  it("the owner's override writes its reason into the changelog notes, before the sha256 line", () => {
+    const o = release(real, CHANGELOG, { gate: overridden });
+    expect(o.status, o.stderr).toBe(0);
+    expect(o.notes).toContain("- A fix.");
+    expect(o.notes).toContain(`Reason: ${OVERRIDE_REASON}`);
+    expect(o.notes).toContain("history-continuity.live.test.ts");
+    expect(o.notes.indexOf("Reason:")).toBeLessThan(o.notes.indexOf("sha256:"));
+    expect(o.notes.indexOf("- A fix.")).toBeLessThan(o.notes.indexOf("Released despite a red live tier"));
+    expect(o.summary).toContain("plus the regression gate's note (released despite a red live tier)");
+    expect(o.summary).toContain(`- Regression gate: passed with the owner's override`);
+  });
+
+  it("the override's reason also reaches GitHub's generated notes, and a dry run prints it", () => {
+    const generated = release(real, undefined, { gate: overridden });
+    expect(generated.status, generated.stderr).toBe(0);
+    const [gh] = called(generated, "gh release create");
+    expect(gh).toContain("--generate-notes --notes ### Released despite a red live tier");
+    // The --notes value spans lines of the call log.
+    const log = generated.calls.join("\n");
+    expect(log).toContain(`Reason: ${OVERRIDE_REASON}`);
+    expect(log.indexOf(`Reason: ${OVERRIDE_REASON}`)).toBeLessThan(log.indexOf("sha256: "));
+    const dry = release({ ...real, DRY_RUN: "true" }, CHANGELOG, { gate: overridden });
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain("release notes add the regression gate's note:");
+    expect(dry.stdout).toContain(`Reason: ${OVERRIDE_REASON}`);
+    expect(called(dry, "gh ")).toEqual([]);
+  });
+
+  it("an overridden gate whose notes file was lost still puts the reason into the notes; one with no reason is refused", () => {
+    const lost = release(real, CHANGELOG, { gate: { gate: overridden.gate } });
+    expect(lost.status, lost.stderr).toBe(0);
+    expect(lost.notes).toContain(`Reason: ${OVERRIDE_REASON}`);
+    const empty = release(real, CHANGELOG, { gate: { gate: (p) => ({ verdict: "pass", overridden: true, reason: "  ", sha256: p.sha256, version: p.version }) } });
+    expect(empty.status).not.toBe(0);
+    expect(empty.stderr).toContain("holds no reason");
+    expect(published(empty)).toEqual([]);
+  });
+
+  it("a green gate adds nothing to the notes", () => {
+    const o = release(real, CHANGELOG);
+    expect(o.status, o.stderr).toBe(0);
+    expect(o.notes).not.toContain("Released despite");
+    expect(o.notes).toMatch(/- A fix\.\n\nsha256: [0-9a-f]{64}/);
+  });
+
+  it("a dispatched publish hours later: main may have moved on, but the commit must still be on main", () => {
+    const dispatch = { ...real, RELEASE_EVENT: "workflow_dispatch", STUB_TAG_MISSING: "1", STUB_HEAD: "ccc" };
+    const moved = release(dispatch, undefined, { publishEnv: { STUB_MAIN_HEAD: "ddd" } });
+    expect(moved.status, moved.stderr).toBe(0);
+    expect(called(moved, "gh release create")[0]).toContain("--target ccc");
+    const left = release(dispatch, undefined, { publishEnv: { STUB_MAIN_HEAD: "ddd", STUB_ON_MAIN: "0" } });
+    expect(left.status).not.toBe(0);
+    expect(left.stderr).toContain("no longer on origin/main");
+    expect(published(left)).toEqual([]);
+    const tagged = release(dispatch, undefined, { publishEnv: { STUB_REMOTE_TAG: "1" } });
+    expect(tagged.status).not.toBe(0);
+    expect(tagged.stderr).toContain("already exists on origin");
+    expect(published(tagged)).toEqual([]);
+  });
+
+  it("force_red is refused on a real release, before any check; a dry run takes it and says so", () => {
+    const refused = release({ ...real, RELEASE_FORCE_RED: "gateway" });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("only for a dry run");
+    expect(called(refused, "ci-check")).toEqual([]);
+    expect(published(refused)).toEqual([]);
+    const bad = release({ ...real, DRY_RUN: "true", RELEASE_FORCE_RED: "unit" });
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain("RELEASE_FORCE_RED must be");
+    const dry = release({ ...real, DRY_RUN: "true", RELEASE_FORCE_RED: "gateway" }, undefined, { gate: "none" });
+    expect(dry.prepareSummary).toContain("force_red: the gateway tier fails on purpose");
+    expect(published(dry)).toEqual([]);
+  });
+
+  it("first release: prepare gets no secret and ignores any token flag; publish checks the token itself", () => {
+    const first = { RELEASE_TAG: "v1.0.0", DRY_RUN: "false", STUB_PACKAGE: "missing" };
+    // The old flag of pass 0 does nothing any more: only a real token in publish counts.
+    const flagOnly = release({ ...first, RELEASE_STAGE_TOKEN_SET: "true" });
+    expect(called(flagOnly, "ci-check")).toHaveLength(1);
+    expect(flagOnly.outputs.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(flagOnly.status).not.toBe(0);
+    expect(flagOnly.stderr).toContain("NPM_TOKEN");
+    expect(published(flagOnly)).toEqual([]);
+    const staged = release(first, undefined, { publishEnv: { NODE_AUTH_TOKEN: SECRET } });
+    expect(staged.status, staged.stderr).toBe(0);
+    expect(published(staged)[0]).toMatch(/^npm stage publish /);
+  });
+
+  it("no argument: a local dry run of both phases with no gate; a real release is refused before any check", () => {
+    const dry = release({ RELEASE_TAG: "v1.2.3", DRY_RUN: "true" }, undefined, { mode: "local" });
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(called(dry, "ci-check")).toHaveLength(1);
+    expect(published(dry)[0]).toContain("--dry-run");
+    expect(dry.summary).toContain("- Regression gate: not run (a local dry run");
+    const realRun = release(real, undefined, { mode: "local" });
+    expect(realRun.status).not.toBe(0);
+    expect(realRun.stderr).toContain("a real release runs in .github/workflows/release.yml");
+    expect(called(realRun, "ci-check")).toEqual([]);
+    expect(published(realRun)).toEqual([]);
+    expect(called(realRun, "gh ")).toEqual([]);
   });
 });
 

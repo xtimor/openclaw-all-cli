@@ -117,7 +117,6 @@ describe("system prompt delivery (P12)", () => {
 
   it("gives a side question the block every time and never touches the chat's delivery", async () => {
     const { agentDir, log } = fresh("side");
-    // No store: the main chat and every side question's throwaway chat get the same native id.
     const first = await turn(agentDir, log, "say:one", { systemPrompt: S });
     const other = `${S}\nextra side-question prompt`;
     const side = { executionMode: "side-question" as const };
@@ -255,9 +254,10 @@ describe("system prompt delivery (P12)", () => {
   it("keeps a delivery per agent home: two agents with the same native id each get the block", async () => {
     const a = fresh("home-a");
     const b = fresh("home-b");
-    const first = await turn(a.agentDir, a.log, "say:a", { systemPrompt: S });
-    const second = await turn(b.agentDir, b.log, "say:b", { systemPrompt: S });
-    // The fake numbers its sessions per process, so both homes hold the same native id.
+    // Both homes' agents name their chat alike.
+    const env = { FAKE_CURSOR_SESSION_ID: "fake-session-same" };
+    const first = await turn(a.agentDir, a.log, "say:a", { systemPrompt: S, env });
+    const second = await turn(b.agentDir, b.log, "say:b", { systemPrompt: S, env });
     expect(second.sessionId).toBe(first.sessionId);
     expect(prompts(a.log)[0]).toContain(systemPromptBlock(S));
     expect(prompts(b.log)[0]).toContain(systemPromptBlock(S));

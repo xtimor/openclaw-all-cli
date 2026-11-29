@@ -13,6 +13,7 @@ import type { McpProxy } from "./mcp-proxy.ts";
 import { parseJsonlEvent } from "./events.ts";
 import { MCP_CONFIG_FLAG } from "./mcp-target.ts";
 import { MCP_CONFIG_TEST_KEY, withHostMcp } from "../../test/fixtures/host-mcp.ts";
+import { startEmptyToolList } from "../../test/fixtures/empty-tool-list.ts";
 import {
   CliError,
   type CheckVersionParams,
@@ -185,12 +186,19 @@ const parsed = (records: Record<string, unknown>[]) =>
     return result === null ? [] : Array.isArray(result) ? result : [result];
   });
 
-/** A settings env whose target is never called: enough for the core to treat the turn as having tools. */
-const usableEnv = (() => {
+/**
+ * A settings env whose target answers only the core's own `tools/list`, with no tool: enough for the core to treat the
+ * turn as having tools. A list that cannot be read makes a no-exec process single-use (#102), so it must be readable.
+ */
+const usableEnv = await (async () => {
+  const target = await startEmptyToolList();
   const dir = mkdtempSync(join(tmpdir(), "oac-execute-usable-"));
   const file = join(dir, "settings.json");
-  writeFileSync(file, JSON.stringify({ mcpServers: { openclaw: { url: "http://127.0.0.1:1/mcp", headers: {} } } }));
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(file, JSON.stringify({ mcpServers: { openclaw: { url: target.url, headers: {} } } }));
+  afterAll(() => {
+    target.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return { PATH: "/bin", [MCP_CONFIG_TEST_KEY]: file };
 })();
 
@@ -324,6 +332,29 @@ describe("createExecute", () => {
     expect(opens[0]?.env).toEqual({ PATH: "/bin", ACME_HOME: HOME.env.ACME_HOME });
   });
 
+  it("gives the CLI, its version check, and the usage reader the Gateway's temp dir where the host's points into the workspace (AD-7)", async () => {
+    // OpenClaw 2026.11 points a run's temp variables at `<cwd>/.openclaw/tmp`, and cursor-agent writes its logs there.
+    const noUsage: Script = async function* () {
+      yield { kind: "result", text: "ok", stopReason: "end_turn" };
+    };
+    const { adapter, opens, versionChecks } = makeAdapter(noUsage);
+    const usageEnvs: Array<Record<string, string | undefined>> = [];
+    adapter.readUsage = async (query) => {
+      usageEnvs.push(query.env);
+      return {};
+    };
+    const env = { PATH: "/bin", TMPDIR: "/work/.openclaw/tmp", TMP: "/work/.openclaw/tmp", TEMP: "/var/tmp" };
+    await run(createExecute(adapter, { home: HOME, gatewayEnv: { TMPDIR: "/gateway-tmp" } }), makeCtx({ env }));
+    expect(usageEnvs).toHaveLength(1);
+    for (const cliEnv of [opens[0]!.env, versionChecks[0]!.env, usageEnvs[0]!]) {
+      // The Gateway's own value; a variable the Gateway does not set is dropped (the CLI's default applies); one outside the workspace stays.
+      expect(cliEnv.TMPDIR).toBe("/gateway-tmp");
+      expect("TMP" in cliEnv).toBe(false);
+      expect(cliEnv.TEMP).toBe("/var/tmp");
+      expect(cliEnv.ACME_HOME).toBe(HOME.env.ACME_HOME);
+    }
+  });
+
   it("resumes the native session after a restart", async () => {
     const { adapter, opens } = makeAdapter();
     await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "native-7" }));
@@ -337,7 +368,8 @@ describe("createExecute", () => {
   });
 
   it("closes an idle process after the idle time", async () => {
-    vi.useFakeTimers();
+    // Only the timers: the turn reads the tool list over a real socket.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const { adapter, sessions } = makeAdapter();
       const { live, calls } = makeLive();
@@ -697,7 +729,8 @@ describe("createExecute MCP proxy (AD-12)", () => {
             body,
           });
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
+        // A readable, empty tool list: a no-exec process whose list cannot be read is not reused (#102).
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: body.includes('"method":"tools/list"') ? { tools: [] } : {} }));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1675,6 +1708,70 @@ describe("createExecute reuse key and resume (AD-5, AD-13)", () => {
     // One open, with the id: no silent second open without it.
     expect(opens.map((open) => open.resumeSessionId)).toEqual(["someone-elses"]);
     expect(parsed(records)).toEqual([{ kind: "result", errorText: expect.stringContaining("session not found") }]);
+  });
+
+  it("fails a resume of a chat the CLI no longer stores as session_expired before the ACP process starts or the run registers (bug 36)", async () => {
+    const { adapter, opens, versionChecks } = makeAdapter();
+    const asked: Array<{ env: Record<string, string>; sessionId: string }> = [];
+    adapter.sessionStored = async (params) => {
+      asked.push(params);
+      return false;
+    };
+    const { live, calls } = makeLive();
+    const records = await run(createExecute(adapter, { home: HOME }), makeCtx({ liveSession: live, env: usableEnv, useResume: true, sessionId: "lost-1" }));
+    expect(records.at(-1)).toMatchObject({
+      type: "result",
+      is_error: true,
+      event: { kind: "error", error: { code: "session_expired", message: expect.stringContaining("session not found") } },
+    });
+    // Asked in the turn's home, after the version check (its own short process), and before the ACP process and anything
+    // the host's grant hangs on.
+    expect(asked).toEqual([{ env: expect.objectContaining({ ACME_HOME: HOME.env.ACME_HOME }), sessionId: "lost-1" }]);
+    expect(versionChecks).toHaveLength(1);
+    expect(opens).toEqual([]);
+    expect(calls).toMatchObject({ register: 0, activate: 0, remove: 0 });
+  });
+
+  it("goes on to the load when the adapter stores the chat or cannot tell, and never asks for a new chat or a side question", async () => {
+    for (const answer of [true, undefined]) {
+      const { adapter, opens } = makeAdapter();
+      const asked: string[] = [];
+      adapter.sessionStored = async ({ sessionId }) => {
+        asked.push(sessionId);
+        return answer;
+      };
+      await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "kept-1" }));
+      expect(opens.map((open) => open.resumeSessionId)).toEqual(["kept-1"]);
+      await run(createExecute(adapter, { home: HOME }), makeCtx());
+      await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "kept-1", executionMode: "side-question" }));
+      expect(asked).toEqual(["kept-1"]);
+    }
+  });
+
+  it("counts an adapter that rejects or throws at once as cannot tell and goes on to the load, and takes a plain answer at face value (bug 36)", async () => {
+    const answers: Array<[string, CliAdapter["sessionStored"]]> = [
+      ["rejects", async () => Promise.reject(new Error("store unreadable"))],
+      [
+        "throws",
+        (() => {
+          throw new Error("store unreadable");
+        }) as CliAdapter["sessionStored"],
+      ],
+      ["plain true", (() => true) as unknown as CliAdapter["sessionStored"]],
+    ];
+    for (const [name, sessionStored] of answers) {
+      const { adapter, opens } = makeAdapter();
+      adapter.sessionStored = sessionStored;
+      const records = await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "kept-1" }));
+      expect(opens.map((open) => open.resumeSessionId), name).toEqual(["kept-1"]);
+      expect(records.at(-1), name).toMatchObject({ type: "result", is_error: false });
+    }
+    // A plain (non-promise) answer is taken at face value: `false` counts as lost.
+    const { adapter, opens } = makeAdapter();
+    adapter.sessionStored = (() => false) as unknown as CliAdapter["sessionStored"];
+    const records = await run(createExecute(adapter, { home: HOME }), makeCtx({ useResume: true, sessionId: "lost-1" }));
+    expect(opens).toEqual([]);
+    expect(records.at(-1)).toMatchObject({ event: { error: { code: "session_expired" } } });
   });
 
   describe("two processes, one chat", () => {

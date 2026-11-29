@@ -1,19 +1,22 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { MOCK_API_SCRIPT } from "../fixtures/paths.ts";
-import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, openclaw, startGateway, type TestGateway } from "./harness.ts";
+import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, gatewayLogFile, openclaw, openclawAtLeast2026_11, startGateway, waitFor, type TestGateway } from "./harness.ts";
 
 const PORT = 18_913;
-const LOG_DIR = "/tmp/openclaw";
 const PROFILE = "cursor-cli:manual";
+/** The first line of the host's history prompt (`buildCliSessionHistoryPrompt`, the same in OpenClaw 2026.10.3 and 2026.11.11). */
+const HISTORY_OPENER = "Continue this conversation using the OpenClaw transcript below as prior session history.";
 
 // Parity row P15 (history reseed and the continuity note). Real cursor-agent and a local mock API
-// model behind one isolated Gateway; needs `npm run dev:install` and CURSOR_API_KEY. The host log
-// (`historyPrompt=`, `auth-unknown`) is the evidence of what the host did with the history.
+// model behind one isolated Gateway; needs `npm run dev:install` and CURSOR_API_KEY. The evidence of what the host did
+// with the history: the prompt Cursor got, as its chat store keeps it (the host's history prompt opens with
+// HISTORY_OPENER), and the host log (`auth-unknown`; OpenClaw 2026.10 also logs `cli exec: ... historyPrompt=...`, which
+// 2026.11 no longer writes).
 describeLive("chat continuity across a model switch (P15)", () => {
   const root = mkdtempSync(join(tmpdir(), "oac-live-history-"));
   const requestLog = join(root, "mock-requests.jsonl");
@@ -27,14 +30,8 @@ describeLive("chat continuity across a model switch (P15)", () => {
 
   /** The newest Gateway log file, and its size now: what a step appends to it is that step's evidence. */
   function hostLog() {
-    const file = existsSync(LOG_DIR)
-      ? readdirSync(LOG_DIR)
-          .filter((name) => /^openclaw-.*\.log$/.test(name))
-          .sort()
-          .at(-1)
-      : undefined;
-    const path = file ? join(LOG_DIR, file) : undefined;
-    return { path, offset: path ? statSync(path).size : 0 };
+    const { file, offset } = gatewayLogFile();
+    return { path: file, offset };
   }
   function logSince(mark: ReturnType<typeof hostLog>): string {
     if (!mark.path) return "";
@@ -64,9 +61,11 @@ describeLive("chat continuity across a model switch (P15)", () => {
     } catch {
       reply = result.stdout;
     }
-    // The Gateway writes its log file a moment after the reply: wait for the turn's own line.
+    // The Gateway writes its log file a moment after the reply: wait for the turn's own line (2026.10: `cli exec`, at the
+    // start; 2026.11: `cli turn`, at the end, or the model fallback decision of a failed turn).
+    const turnLine = /cli (exec|turn): provider=cursor-cli|"candidateProvider":"cursor-cli"/;
     let log = logSince(mark);
-    for (let attempt = 0; attempt < 25 && model.startsWith("cursor-cli") && !log.includes("cli exec: provider=cursor-cli"); attempt += 1) {
+    for (let attempt = 0; attempt < 25 && model.startsWith("cursor-cli") && !turnLine.test(log); attempt += 1) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
       log = logSince(mark);
     }
@@ -74,6 +73,47 @@ describeLive("chat continuity across a model switch (P15)", () => {
   }
 
   const cursorExecLines = (log: string) => log.split("\n").filter((line) => line.includes("cli exec: provider=cursor-cli"));
+  /** OpenClaw 2026.10 logs `cli exec: ... historyPrompt=...` for each cursor-cli turn; 2026.11 no longer does. */
+  const logsHistoryPrompt = () => !openclawAtLeast2026_11();
+
+  /** The main agent's Cursor chats (one folder each in its home's chat store). */
+  const chatStore = join(ISOLATED_STATE_DIR, "agents", "main", "agent", "openclaw-all-cli", "cursor-cli", "acp-sessions");
+  const chats = () => new Set(existsSync(chatStore) ? readdirSync(chatStore) : []);
+  const chatHolds = (chat: string, text: string) =>
+    readdirSync(join(chatStore, chat), { recursive: true, withFileTypes: true }).some(
+      (entry) => entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(text),
+    );
+  /** The chats added since `before` that hold `text` (a model listing may add a chat of its own). */
+  const newChatsHolding = (before: Set<string>, text: string) => [...chats()].filter((chat) => !before.has(chat) && chatHolds(chat, text));
+  /** Words of the steps' question, as the chat store keeps the prompt that carried it. */
+  const QUESTION_TEXT = "What was the code word I gave you earlier in this conversation?";
+
+  /**
+   * The host gave the switched turn no history prompt: the one new chat the turn opened holds the question (so the store
+   * keeps the prompt's text) and not the host's history prompt. OpenClaw 2026.10 also says so in its log.
+   */
+  function expectNoHistoryPrompt(turn: Turn, before: Set<string>) {
+    const opened = newChatsHolding(before, QUESTION_TEXT);
+    expect(opened, `new chats holding the question: ${JSON.stringify(opened)}`).toHaveLength(1);
+    expect(chatHolds(opened[0]!, HISTORY_OPENER), "the switched turn's chat holds the host's history prompt").toBe(false);
+    if (logsHistoryPrompt()) expect(cursorExecLines(turn.log).at(-1)).toContain("historyPrompt=none");
+  }
+
+  /** The pids in the plugin's pid locks (`<home>/pids/<pid>.json`). */
+  const lockedPids = (dir: string): number[] =>
+    (existsSync(dir) ? readdirSync(dir) : [])
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => (JSON.parse(readFileSync(join(dir, name), "utf8")) as { pid?: unknown }).pid)
+      .filter((pid): pid is number => typeof pid === "number");
+  /** Whether a pid (or, negative, a process group) still exists. */
+  const running = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+  };
 
   beforeAll(async () => {
     const key = process.env.CURSOR_API_KEY;
@@ -122,11 +162,12 @@ describeLive("chat continuity across a model switch (P15)", () => {
       const fact = word("KIWI");
       const first = ask("mockapi/echo", id, `Remember this: the code word is ${fact}.`);
       expect(first.status, first.raw).toBe(0);
+      const before = chats();
       const second = ask("cursor-cli/auto", id, question);
       expect(second.status, second.raw).toBe(0);
       expect(second.reply).toContain(fact);
       expect(second.tools.some((name) => name.endsWith("sessions_history"))).toBe(true);
-      expect(cursorExecLines(second.log).at(-1)).toContain("historyPrompt=none");
+      expectNoHistoryPrompt(second, before);
       switchedChat = { id, fact, question, reply: second.reply };
     },
     LIVE_TIMEOUT_MS * 2,
@@ -176,45 +217,122 @@ describeLive("chat continuity across a model switch (P15)", () => {
       const id = sessionId("b");
       const fact = word("MANGO");
       expect(ask("mockapi/echo", id, `Remember this: the code word is ${fact}.`).status).toBe(0);
+      const before = chats();
       const second = ask("cursor-cli/auto", id, question);
       expect(second.status, second.raw).toBe(0);
       expect(second.reply).toContain(fact);
       expect(second.tools.some((name) => name.endsWith("sessions_history"))).toBe(true);
       expect(second.log).toContain("reason=auth-unknown");
-      expect(cursorExecLines(second.log).at(-1)).toContain("historyPrompt=none");
+      expectNoHistoryPrompt(second, before);
     },
     LIVE_TIMEOUT_MS * 2,
   );
 
   it(
-    "(c) with a profile, a lost cursor-cli chat gets the host's history prompt (the fresh retry itself is recorded)",
-    () => {
+    "(b2) with a profile on OpenClaw 2026.11, a tool list change starts a Cursor chat that holds the host's history prompt",
+    async (ctx) => {
+      expect(profileAdded, "step (b) must run first").toBe(true);
+      // OpenClaw 2026.11 ends the CLI session when the prompt's tool list changes (`prompt-tools`) and, with a profile,
+      // sends its history prompt to the new chat. That the chat store then holds HISTORY_OPENER is what makes its
+      // absence in (a) and (b) mean "no history prompt" on 2026.11, which logs no `historyPrompt=` field.
+      if (!openclawAtLeast2026_11()) ctx.skip("OpenClaw 2026.10 keeps the chat on a tool list change, and logs historyPrompt= itself");
+      const id = sessionId("b2");
+      const fact = word("PLUM");
+      const first = ask("cursor-cli/auto", id, `Remember this: the code word is ${fact}. Say ok.`);
+      expect(first.status, first.raw).toBe(0);
+      const before = chats();
+      expect(openclaw(["config", "set", "tools.deny", '["agents_list"]', "--strict-json"]).status).toBe(0);
+      try {
+        const next = ask("cursor-cli/auto", id, question);
+        expect(next.status, next.raw).toBe(0);
+        expect(next.log, next.raw).toMatch(/cli session reset: provider=cursor-cli reason=prompt-tools/);
+        const reseeded = newChatsHolding(before, HISTORY_OPENER);
+        expect(reseeded, `new chats: ${JSON.stringify([...chats()].filter((chat) => !before.has(chat)))}`).toHaveLength(1);
+        expect(chatHolds(reseeded[0]!, fact), "the history prompt carries the earlier turn").toBe(true);
+        expect(next.reply).toContain(fact);
+      } finally {
+        openclaw(["config", "unset", "tools.deny"]);
+      }
+    },
+    LIVE_TIMEOUT_MS * 2,
+  );
+
+  it(
+    "(c) with a profile, a lost cursor-cli chat is answered from the host's history prompt, and later turns work without /reset",
+    async () => {
       expect(profileAdded, "step (b) must run first").toBe(true);
       const id = `agent:main:${sessionId("c")}`;
       const fact = word("FIG");
-      const sessions = join(ISOLATED_STATE_DIR, "agents", "main", "agent", "openclaw-all-cli", "cursor-cli", "acp-sessions");
-      const before = new Set(existsSync(sessions) ? readdirSync(sessions) : []);
+      const cursorHome = join(chatStore, "..");
+      const before = chats();
       const first = ask("cursor-cli/auto", id, `Remember this: the code word is ${fact}. Say ok.`, "--session-key");
       expect(first.status, first.raw).toBe(0);
-      // The new native chat is the new directory that holds the fact (a model listing may add another).
-      const holdsFact = (dir: string) =>
-        readdirSync(join(sessions, dir), { recursive: true, withFileTypes: true }).some(
-          (entry) => entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(fact),
-        );
-      const created = readdirSync(sessions).filter((name) => !before.has(name) && holdsFact(name));
-      const added = readdirSync(sessions).filter((name) => !before.has(name));
-      expect(created, `new chat dirs: ${JSON.stringify(added)}; holding the fact: ${JSON.stringify(created)}; first reply: ${first.raw}`).toHaveLength(1);
-      rmSync(join(sessions, created[0]!), { recursive: true, force: true });
+      // The chat is lost only once no process holds it: the turn's cursor-agent stays warm for the next turn and
+      // answers it from memory (`reuse=reusable`, the fact in the reply), whatever is on disk. Stop the Gateway (and
+      // its warm process) before the chat goes, start it again after: the host's binding stays in its session store.
+      // The processes the plugin started are in its pid locks (AD-14); every one, and the Gateway's process group,
+      // must be gone before the chat is deleted and the port is used again. The Gateway starts again whatever fails.
+      const agentPids = lockedPids(join(cursorHome, "pids"));
+      expect(agentPids.length, "the first turn left no cursor-agent pid lock").toBeGreaterThan(0);
+      const stopped = gateway;
+      let restarted = false;
+      try {
+        await stopped.stop();
+        const gone = await waitFor(() => !running(-stopped.pid) && agentPids.every((pid) => !running(pid)), 30_000, 250);
+        const left = [...(running(-stopped.pid) ? [`Gateway process group ${stopped.pid}`] : []), ...agentPids.filter(running).map((pid) => `cursor-agent ${pid}`)];
+        expect(gone, `still running 30 s after the Gateway stop: ${left.join(", ")}`).toBe(true);
+        // The new native chat is the new directory that holds the fact (a model listing may add another).
+        const created = newChatsHolding(before, fact);
+        const added = [...chats()].filter((chat) => !before.has(chat));
+        expect(created, `new chat dirs: ${JSON.stringify(added)}; holding the fact: ${JSON.stringify(created)}; first reply: ${first.raw}`).toHaveLength(1);
+        rmSync(join(chatStore, created[0]!), { recursive: true, force: true });
+        gateway = await startGateway(PORT);
+        restarted = true;
+      } finally {
+        if (!restarted) {
+          // A later try, and afterAll, need a Gateway on the port: end whatever is left, then start one.
+          for (const pid of [-stopped.pid, ...agentPids]) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // Already gone.
+            }
+          }
+          gateway = await startGateway(PORT);
+        }
+      }
+      const beforeNext = chats();
       const next = ask("cursor-cli/auto", id, question, "--session-key");
-      // reseedFromRawTranscriptWhenUncompacted: the host builds its history prompt for the resumed turn
-      // (without the flag the log says historyPrompt=none), the native chat is gone, and the turn is classified session_expired.
-      expect(cursorExecLines(next.log).at(-1)).toContain("historyPrompt=present");
-      expect(next.log).toContain("reason=session_expired");
-      // OpenClaw 2026.10.3 then should retry once with a fresh chat. Recorded, not asserted: through a Gateway the
-      // host cannot clear the stale binding (its session entry copy has an old activeWriterRunId), so the retry is skipped.
-      process.stderr.write(
-        `P15 probe (c): retry=${next.log.includes("cli session recovery retry")}; status=${next.status}; knewFact=${next.reply.includes(fact)}\n`,
-      );
+      // reseedFromRawTranscriptWhenUncompacted: the host builds its history prompt for the resumed turn (without the flag
+      // OpenClaw 2026.10 logs historyPrompt=none), the native chat is gone, and the turn is classified session_expired (the
+      // Gateway's JSON log holds the reason as a field).
+      if (logsHistoryPrompt()) expect(cursorExecLines(next.log).at(-1), next.log).toContain("historyPrompt=present");
+      expect(next.log, next.raw).toMatch(/reason=session_expired|"reason":"session_expired"/);
+      // OpenClaw 2026.11 logs no history prompt line. It logs this one only once its fresh-retry check passed, and that
+      // check requires the history prompt (`shouldRetryFreshCliSessionAfterFailover`: `hasHistoryPrompt`), so the line
+      // proves the prompt was built for this session.
+      if (!logsHistoryPrompt()) {
+        expect(next.log, next.raw).toContain(
+          `CLI session failed, clearing before fresh retry: provider=cursor-cli sessionKey=${id} reason=session_expired`,
+        );
+      }
+      // What the user must get (bug 36): the host retries once with a fresh chat that gets its history prompt, the turn
+      // answers from it, and the chat goes on without /reset. The plugin's half: a lost chat fails before the run
+      // registers with the host, so the run's MCP grant stays for that retry. The host's half is missing on OpenClaw
+      // 2026.10.3 and 2026.11.11: it clears the stale binding against its turn-start copy of the session entry, whose
+      // activeWriterRunId is an older run's, so the clear is refused, no `cli session recovery retry` runs, and the
+      // turn ends in `cli terminal failure` (backlog bug 36). Until OpenClaw fixes that, this step is red.
+      const reseeded = newChatsHolding(beforeNext, HISTORY_OPENER);
+      const hostLines = next.log
+        .split("\n")
+        .filter((line) => /session_expired|fresh retry|recovery retry|terminal failure|grant/i.test(line))
+        .join("\n");
+      const outcome = `retry=${next.log.includes("cli session recovery retry")}; chats with the history prompt=${reseeded.length}; status=${next.status}; reply=${JSON.stringify(next.reply.slice(0, 200))}\n--- log:\n${hostLines}`;
+      expect(next.status, outcome).toBe(0);
+      expect(next.reply, outcome).toContain(fact);
+      expect(reseeded, outcome).toHaveLength(1);
+      const later = ask("cursor-cli/auto", id, "Say ok.", "--session-key");
+      expect(later.status, later.raw).toBe(0);
     },
     LIVE_TIMEOUT_MS * 2,
   );

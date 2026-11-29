@@ -2,6 +2,22 @@ name: Release
 
 # Release vX.Y.Z: dispatch on main with dry_run off (creates the tag; an empty tag computes the next version from bump), or push the tag. All logic is in scripts/release.sh; see docs/release.md.
 # workflow_dispatch with dry_run (default) runs every step except publish (npm and ClawHub) and the GitHub release.
+#
+# The release gate (epic-regression-gate ticket 4.7, docs/release.md "Release gate"): nothing publishes while a tier is red.
+#   prepare  scripts/release.sh prepare: tag and npm checks, scripts/ci-check.sh (T1 unit), pack once, upload the .tgz
+#   gateway  regression.yml, Gateway tier (T2) on min, extended-stable and latest, on that .tgz
+#   ui       regression.yml, Control UI tier (T3) on the same versions, on that .tgz
+#   live     regression.yml, live tier (T4: the real cursor-agent and Cursor, key from the environment `regression`) on
+#            latest only, on that .tgz (owner decision 2026-11-29: one live version for cost, about 8.5M Cursor tokens
+#            and 1.5 h; min stays covered by the Gateway and Control UI tiers)
+#   gate     scripts/release-gate.mjs decide: T1-T3 red stops the run, no override; T4 red stops it unless the owner's
+#            "release despite red" reason is in `live_red_reason` (it goes into the release notes); the combined summary
+#   issues   scripts/release-loop.mjs file-issues (ticket 4.8, a dispatch on main only): each red scenario of the gate
+#            becomes one `source:regression` issue for the release loop, or a comment on its open issue
+#   publish  scripts/release.sh publish: only on the gate's pass, the same .tgz (its sha256 checked again); a dry run
+#            runs npm and ClawHub publish dry runs here
+# A dry run runs every job the same way, the tiers included. Only `publish` has a secret or a write permission besides
+# `issues`, whose only write is `issues: write` with the run's GITHUB_TOKEN.
 on:
   push:
     tags: ['v*']
@@ -23,6 +39,17 @@ on:
         required: true
         type: boolean
         default: true
+      live_red_reason:
+        description: "Only on the owner's explicit \"release despite red\": the owner's reason to release while the live tier is red. It goes into the release notes. No effect on the unit, Gateway and Control UI tiers"
+        required: false
+        type: string
+        default: ''
+      force_red:
+        description: 'Dry run only: fail this tier on purpose to see the gate stop the run (a real run with it set is refused)'
+        required: false
+        type: choice
+        options: [none, gateway, ui, live]
+        default: none
 
 permissions:
   contents: read
@@ -38,12 +65,209 @@ env:
   # The ClawHub CLI the release publishes with; same exact version as ci.yml and the default in scripts/release.sh.
   CLAWHUB_VERSION: 0.25.1
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  release:
+  prepare:
+    name: prepare (unit checks, pack)
     runs-on: ubuntu-latest
-    # The checks, then `clawhub package publish`: its upload can retry for about 30 minutes (5 requests of up to
-    # 5 minutes each) before up to 30 minutes of `--wait` (the CLI's default deadline). The summary must still be written.
-    timeout-minutes: 120
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.prepare.outputs.tag }}
+      version: ${{ steps.prepare.outputs.version }}
+      sha256: ${{ steps.prepare.outputs.sha256 }}
+      tarball: ${{ steps.prepare.outputs.tarball }}
+      dry_run: ${{ steps.prepare.outputs.dry_run }}
+      checks_seconds: ${{ steps.prepare.outputs.checks_seconds }}
+      tgz_artifact: release-tgz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the script checks the commit against origin/main
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .spike/node
+            .spike/openclaw
+          key: spike-${{ runner.os }}-node${{ env.NODE_VERSION }}-openclaw${{ env.OPENCLAW_VERSION }}
+      - id: prepare
+        name: Prepare (scripts/release.sh prepare)
+        run: scripts/release.sh prepare
+        env:
+          # Event data goes through env, never into the script text.
+          # Empty on a dispatch without a tag: the script computes the next version.
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || '' }}
+          RELEASE_BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.bump || '' }}
+          RELEASE_EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          RELEASE_FORCE_RED: ${{ github.event_name == 'workflow_dispatch' && inputs.force_red || 'none' }}
+      # The one tarball every tier tests and publish publishes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-tgz
+          path: out/${{ steps.prepare.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 14
+
+  # The tiers test the prepared tarball (`tgz_artifact`). No `secrets: inherit`: the live job reads CURSOR_API_KEY from
+  # its own environment `regression`, and NPM_TOKEN and CLAWHUB_TOKEN never reach a tier.
+  gateway:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/regression.yml
+    with:
+      versions: min extended-stable latest
+      tier: gateway
+      tgz_artifact: ${{ needs.prepare.outputs.tgz_artifact }}
+      force_red: ${{ inputs.force_red == 'gateway' }}
+
+  ui:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/regression.yml
+    with:
+      versions: min extended-stable latest
+      tier: ui
+      tgz_artifact: ${{ needs.prepare.outputs.tgz_artifact }}
+      force_red: ${{ inputs.force_red == 'ui' }}
+
+  live:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/regression.yml
+    with:
+      versions: latest
+      tier: live
+      live_turn_cap: 400
+      tgz_artifact: ${{ needs.prepare.outputs.tgz_artifact }}
+      force_red: ${{ inputs.force_red == 'live' }}
+
+  # Runs whatever the tiers did (a failed prepare or tier is red, never skipped past), unless the run was cancelled.
+  gate:
+    needs: [prepare, gateway, ui, live]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The tiers' result files, read only when a call has no `results` output (it failed before its summary job).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: regression-result-*
+          path: ${{ runner.temp }}/results/gateway
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: regression-ui-result-*
+          path: ${{ runner.temp }}/results/ui
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: regression-live-result-*
+          path: ${{ runner.temp }}/results/live
+          merge-multiple: true
+      - id: gate
+        name: Release gate
+        run: node scripts/release-gate.mjs decide
+        env:
+          GATE_OUT: ${{ runner.temp }}/release-gate
+          GATE_RESULTS_DIR: ${{ runner.temp }}/results
+          GATE_TAG: ${{ needs.prepare.outputs.tag }}
+          GATE_VERSION: ${{ needs.prepare.outputs.version }}
+          GATE_SHA256: ${{ needs.prepare.outputs.sha256 }}
+          GATE_TARBALL: ${{ needs.prepare.outputs.tarball }}
+          GATE_DRY_RUN: ${{ needs.prepare.outputs.dry_run || 'true' }}
+          GATE_CHECKS_SECONDS: ${{ needs.prepare.outputs.checks_seconds }}
+          GATE_PREPARE: ${{ needs.prepare.result }}
+          GATE_GATEWAY: ${{ needs.gateway.result }}
+          GATE_UI: ${{ needs.ui.result }}
+          GATE_LIVE: ${{ needs.live.result }}
+          GATE_GATEWAY_RESULTS: ${{ needs.gateway.outputs.results }}
+          GATE_UI_RESULTS: ${{ needs.ui.outputs.results }}
+          GATE_LIVE_RESULTS: ${{ needs.live.outputs.results }}
+          # The `versions` of the calls above: a tier with no result for one of them is red (and the live override
+          # needs a live result for each).
+          GATE_GATEWAY_VERSIONS: min extended-stable latest
+          GATE_UI_VERSIONS: min extended-stable latest
+          GATE_LIVE_VERSIONS: latest
+          # Only a dispatch has it; a tag push never overrides.
+          GATE_LIVE_RED_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.live_red_reason || '' }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gate
+          path: ${{ runner.temp }}/release-gate
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The release loop (ticket 4.8, docs/release.md "Release loop"): every red scenario of the gate becomes one issue, so it
+  # goes straight to work. Only on a dispatch from main: the issue flow trusts `source:regression` only for an issue that a
+  # run of this file on main opened (its first line names the run; scripts/issue-flow/transitions.mjs, REGRESSION_WORKFLOWS).
+  # A known open issue the ledger names is linked instead, and an open issue of the same scenario gets a comment. It reads
+  # the gate's gate-input.json (the gate imports nothing of the loop); a re-run attempt files nothing.
+  issues:
+    needs: [prepare, gate]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (needs.gate.result == 'success' || needs.gate.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # opens the regression issues or comments on them
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-gate
+          path: ${{ runner.temp }}/release-gate
+      - name: File the red scenarios (scripts/release-loop.mjs file-issues)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # A force_red run is no finding: its one issue is marked forced (never trusted), whatever else is red.
+          FORCED: ${{ inputs.force_red || 'none' }}
+        run: node scripts/release-loop.mjs file-issues --gate "$RUNNER_TEMP/release-gate" --out "$RUNNER_TEMP/release-issues/issues.json" --run-url "$RUN_URL" --forced "$FORCED"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-issues
+          path: ${{ runner.temp }}/release-issues
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Not the implicit success(): with an override the live call has failed, and success() looks at every job before this
+  # one. The gate decided; publish runs on its pass alone (and release.sh checks the gate file for this sha256 again).
+  publish:
+    needs: [prepare, gate]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.gate.result == 'success' && needs.gate.outputs.verdict == 'pass' }}
+    runs-on: ubuntu-latest
+    # `clawhub package publish`: its upload can retry for about 30 minutes (5 requests of up to 5 minutes each) before up
+    # to 30 minutes of `--wait` (the CLI's default deadline). The summary must still be written.
+    timeout-minutes: 90
     permissions:
       contents: write # create the GitHub release
       id-token: write # npm and ClawHub trusted publishing (OIDC), npm provenance
@@ -55,21 +279,24 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: https://registry.npmjs.org
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: |
-            .spike/node
-            .spike/openclaw
-          key: spike-${{ runner.os }}-node${{ env.NODE_VERSION }}-openclaw${{ env.OPENCLAW_VERSION }}
-      - name: Release
-        run: scripts/release.sh
+          name: release-tgz
+          path: ${{ runner.temp }}/release-tgz
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-gate
+          path: ${{ runner.temp }}/release-gate
+      - name: Publish (scripts/release.sh publish)
+        run: scripts/release.sh publish
         env:
-          # Event data goes through env, never into the script text.
-          # Empty on a dispatch without a tag: the script computes the next version.
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || '' }}
-          RELEASE_BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.bump || '' }}
+          # prepare's tag (computed there when the dispatch left it empty) and mode; publish never recomputes them.
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_EVENT: ${{ github.event_name }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+          RELEASE_TGZ: ${{ runner.temp }}/release-tgz
+          RELEASE_SHA256: ${{ needs.prepare.outputs.sha256 }}
+          RELEASE_GATE: ${{ runner.temp }}/release-gate/gate.json
           # Stage-only npm token for the first release; delete it after the trust is set (docs/release.md).
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # ClawHub API token for the first ClawHub publish; the script then sets the trusted publisher. Delete the

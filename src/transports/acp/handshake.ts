@@ -1,5 +1,5 @@
 import * as acp from "@agentclientprotocol/sdk";
-import { CliError, capabilityMismatch, type CliCapability, type CliErrorCode, type OpenPhase } from "../../core/ports.ts";
+import { CliError, capabilityMismatch, sessionNotFound, type CliCapability, type CliErrorCode, type OpenPhase } from "../../core/ports.ts";
 import type { AcpModelInfo, AcpSessionOptions } from "./session.ts";
 import { isRecord } from "./tool-calls.ts";
 
@@ -119,15 +119,7 @@ function errorDetail(error: unknown): string {
 function resumeError(error: unknown, sessionId: string): CliError {
   if (error instanceof CliError) return error;
   const detail = errorDetail(error);
-  if (SESSION_UNKNOWN.test(detail)) {
-    return new CliError(
-      {
-        code: "session_expired",
-        message: `CLI session not found: the CLI does not know session "${sessionId}" in this agent's home (the chat belongs to another agent or was deleted), so it cannot resume. ${detail}`,
-      },
-      { cause: error },
-    );
-  }
+  if (SESSION_UNKNOWN.test(detail)) return sessionNotFound(sessionId, detail, { cause: error });
   return toCliError(error, "server_error", "The CLI could not resume the session");
 }
 

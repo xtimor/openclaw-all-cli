@@ -4,12 +4,21 @@
 # version is computed from the stable `v*` tags on origin and RELEASE_BUMP.
 # Agent-neutral. All logic is here; the workflow only wires triggers, permissions, and secrets.
 #
-#   validate the tag -> (real release) tag push: tag is HEAD and on origin/main; dispatch: HEAD is
-#   origin/main's head and the tag is new -> refuse a version already on npm ->
-#   set the version from the tag -> scripts/ci-check.sh -> pack once -> sha256 ->
-#   release notes from CHANGELOG.md (the version's section, else Unreleased, else GitHub's generated notes) ->
-#   publish | stage | dry-run -> GitHub release with the same .tgz -> ClawHub with the same .tgz (after npm and
-#   the GitHub release; skipped while the first npm release is only staged; a dry run checks it locally).
+# Two phases, with the regression gate between them (ticket 4.7, docs/release.md "Release gate"):
+#
+#   scripts/release.sh prepare: validate the tag -> (real release) tag push: tag is HEAD and on origin/main;
+#     dispatch: HEAD is origin/main's head and the tag is new -> refuse a version already on npm ->
+#     set the version from the tag -> scripts/ci-check.sh (the unit tier, T1) -> pack once -> sha256 ->
+#     the outputs (tag, version, sha256, tarball, dry_run, checks_seconds) to GITHUB_OUTPUT. Publishes nothing.
+#   (release.yml: the Gateway, Control UI and live tiers test that .tgz; scripts/release-gate.mjs decides.)
+#   scripts/release.sh publish: the same tag and npm checks (a dispatch: HEAD on origin/main and the tag still new)
+#     -> the .tgz (RELEASE_TGZ) has the prepared sha256 (RELEASE_SHA256) and the tag's version -> the gate's
+#     verdict (RELEASE_GATE) passed this sha256 -> release notes from CHANGELOG.md (the version's section, else
+#     Unreleased, else GitHub's generated notes) plus the gate's note (an override's reason) ->
+#     publish | stage | dry-run -> GitHub release with the same .tgz -> ClawHub with the same .tgz (after npm and
+#     the GitHub release; skipped while the first npm release is only staged; a dry run checks it locally).
+#   scripts/release.sh (no argument): a local dry run of both phases in one go, with no regression gate. It refuses a
+#     real release: a real publish needs a gate verdict for the tarball it publishes.
 #
 # Env:
 #   RELEASE_TAG       the tag, e.g. v1.2.3 or v1.2.3-rc.1 (GITHUB_REF_NAME on a tag push); empty on a
@@ -23,6 +32,11 @@
 #   GH_TOKEN          for `gh release create`
 #   RELEASE_EVENT     github.event_name; a real `workflow_dispatch` run creates the tag itself (the owner
 #                     approves, the agent dispatches; see docs/release.md)
+#   RELEASE_FORCE_RED prepare: none (default), gateway, ui, or live; anything but none only on a dry run (release.yml
+#                     makes that tier fail on purpose, to show the gate stops the run)
+#   RELEASE_TGZ       publish: the prepared .tgz, or a directory holding exactly one
+#   RELEASE_SHA256    publish: the sha256 prepare printed for it
+#   RELEASE_GATE      publish: the gate's verdict file (gate.json, scripts/release-gate.mjs; gate-notes.md beside it)
 # Test hooks: RELEASE_CI_CHECK (the check script), RELEASE_NODE_BIN (isolated Node dir; empty = none),
 #   RELEASE_OUT (the output dir), RELEASE_STAGE_NPM (the npm that runs `stage publish`),
 #   RELEASE_CLAWHUB (the command that runs as `clawhub`; set, it skips installing the pinned CLI).
@@ -52,6 +66,16 @@ if [ -n "${RELEASE_CLAWHUB:-}" ]; then read -r -a CLAWHUB <<<"$RELEASE_CLAWHUB";
 step() { printf '\n==> %s\n' "$1"; }
 fail() { printf 'release: %s\n' "$1" >&2; exit 1; }
 
+PHASE="${1:-local}"
+case "$PHASE" in
+  prepare | publish) ;;
+  local) [ $# -eq 0 ] || fail "usage: scripts/release.sh [prepare | publish] (no argument: a local dry run of both)." ;;
+  *) fail "usage: scripts/release.sh [prepare | publish] (no argument: a local dry run of both)." ;;
+esac
+[ $# -le 1 ] || fail "usage: scripts/release.sh [prepare | publish] (no argument: a local dry run of both)."
+# Repository code (the checks, the changelog, the gate check) runs without the job credentials.
+NO_CREDENTIALS=(-u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL)
+
 # The stage-only token reaches no other command: everything else sees the placeholder that
 # actions/setup-node uses, which keeps the .npmrc it writes valid (and lets npm try OIDC).
 STAGE_TOKEN="${NODE_AUTH_TOKEN:-}"
@@ -71,6 +95,9 @@ use_isolated_node
 
 # --- validate the tag and the mode -------------------------------------------------------------
 
+if [ -z "$TAG" ] && [ "$PHASE" = publish ]; then
+  fail "publish needs the tag prepare computed (RELEASE_TAG); it never computes one, so it cannot publish another version."
+fi
 if [ -z "$TAG" ]; then
   # A dispatch with no tag releases the next version: highest stable tag on origin plus the bump.
   [ "${RELEASE_EVENT:-push}" = workflow_dispatch ] ||
@@ -105,6 +132,16 @@ case "$DRY_RUN" in
 esac
 if [[ "$TAG" == *-dryrun.* ]]; then DRY_RUN=true; fi
 
+FORCE_RED="${RELEASE_FORCE_RED:-none}"
+case "$FORCE_RED" in
+  none | gateway | ui | live) ;;
+  *) fail "RELEASE_FORCE_RED must be none, gateway, ui, or live, got \"$FORCE_RED\"." ;;
+esac
+[ "$FORCE_RED" = none ] || [ "$DRY_RUN" = true ] ||
+  fail "force_red ($FORCE_RED) is only for a dry run: a real release never fails a tier on purpose. Nothing was released."
+[ "$PHASE" != local ] || [ "$DRY_RUN" = true ] ||
+  fail "a real release runs in .github/workflows/release.yml: prepare, the regression gate on the packed .tgz, then publish (docs/release.md, \"Release gate\"). Run scripts/release.sh without an argument only as a dry run."
+
 PRERELEASE=false
 DIST_TAG=latest
 TAG_ARGS=() # a stable version takes npm's default: it refuses to move `latest` below a higher version
@@ -129,9 +166,15 @@ if [ "$DRY_RUN" = false ]; then
       fail "could not read tags from origin; nothing was released."
     [ -z "$remote_tag" ] ||
       fail "tag $TAG already exists on origin; a dispatched release creates a new tag. Pick the next version."
-    # main's head, not any ancestor: a stale ref or a re-run of an old run must not release old code.
-    [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] ||
-      fail "HEAD is not the head of origin/main: dispatch a new run on main (a re-run keeps the old commit)."
+    if [ "$PHASE" = publish ]; then
+      # Hours after prepare (the live tier is long), main may have moved on: the gated commit must still be on main.
+      git merge-base --is-ancestor HEAD origin/main ||
+        fail "HEAD is no longer on origin/main: this run's commit left main. Dispatch a new run on main."
+    else
+      # main's head, not any ancestor: a stale ref or a re-run of an old run must not release old code.
+      [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] ||
+        fail "HEAD is not the head of origin/main: dispatch a new run on main (a re-run keeps the old commit)."
+    fi
   else
     step "Check the tag's commit is on origin/main"
     git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null ||
@@ -172,36 +215,115 @@ else
   fail "could not read $PACKAGE from npm: $view_err"
 fi
 
-if [ "$DRY_RUN" = false ] && [ "$FIRST_RELEASE" = true ] && [ -z "$STAGE_TOKEN" ]; then
-  fail "first release: the NPM_TOKEN secret (stage-only npm token) is not set. See docs/release.md, \"First release\"."
+# The stage-only token is checked where it is used: the prepare job gets no secret and knows nothing of it, so a first
+# release without NPM_TOKEN fails in publish, after the tiers, before any npm or GitHub call.
+if [ "$DRY_RUN" = false ] && [ "$FIRST_RELEASE" = true ]; then
+  if [ "$PHASE" = prepare ]; then
+    echo "First release: the publish job needs the NPM_TOKEN secret (stage-only npm token); it checks for it before staging."
+  elif [ -z "$STAGE_TOKEN" ]; then
+    fail "first release: the NPM_TOKEN secret (stage-only npm token) is not set. See docs/release.md, \"First release\"."
+  fi
 fi
 
-# --- version, checks, pack ---------------------------------------------------------------------
+sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
-if [ -f "$ROOT/package-lock.json" ]; then cp "$ROOT/package-lock.json" "$WORK/package-lock.json"; fi
-cp "$ROOT/package.json" "$WORK/package.json"
+if [ "$PHASE" != publish ]; then
+  # --- version, checks, pack (prepare) ---------------------------------------------------------
 
-step "Set the version from the tag"
-npm version "$VERSION" --no-git-tag-version --allow-same-version
+  if [ -f "$ROOT/package-lock.json" ]; then cp "$ROOT/package-lock.json" "$WORK/package-lock.json"; fi
+  cp "$ROOT/package.json" "$WORK/package.json"
 
-step "Checks (same as CI)"
-# The checks run dependency scripts and tests: they get no job credential (the npm token is already
-# hidden above; the GitHub token and the OIDC request token could write the repo or publish).
-env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$CI_CHECK"
-use_isolated_node # ci-check installs the isolated Node when it was missing
+  step "Set the version from the tag"
+  npm version "$VERSION" --no-git-tag-version --allow-same-version
 
-step "Pack"
-rm -rf "$OUT"
-mkdir -p "$OUT"
-npm pack --pack-destination "$OUT"
-shopt -s nullglob
-tarballs=("$OUT"/*.tgz)
-shopt -u nullglob
-[ "${#tarballs[@]}" -eq 1 ] || fail "expected one tarball in $OUT, found ${#tarballs[@]}."
-TARBALL="${tarballs[0]}"
-SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
-echo "tarball: $(basename "$TARBALL")"
-echo "sha256:  $SHA256"
+  step "Checks (same as CI: the unit tier, T1)"
+  # The checks run dependency scripts and tests: they get no job credential (the npm token is already
+  # hidden above; the GitHub token and the OIDC request token could write the repo or publish).
+  checks_start=$SECONDS
+  env "${NO_CREDENTIALS[@]}" "$CI_CHECK"
+  CHECKS_SECONDS=$((SECONDS - checks_start))
+  use_isolated_node # ci-check installs the isolated Node when it was missing
+
+  step "Pack"
+  rm -rf "$OUT"
+  mkdir -p "$OUT"
+  npm pack --pack-destination "$OUT"
+  shopt -s nullglob
+  tarballs=("$OUT"/*.tgz)
+  shopt -u nullglob
+  [ "${#tarballs[@]}" -eq 1 ] || fail "expected one tarball in $OUT, found ${#tarballs[@]}."
+  TARBALL="${tarballs[0]}"
+  SHA256="$(sha256_of "$TARBALL")"
+  echo "tarball: $(basename "$TARBALL")"
+  echo "sha256:  $SHA256"
+fi
+
+if [ "$PHASE" = prepare ]; then
+  # The workflow hands these to the regression tiers, the gate, and publish; publish never recomputes the tag.
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    {
+      echo "tag=$TAG"
+      echo "version=$VERSION"
+      echo "sha256=$SHA256"
+      echo "tarball=$(basename "$TARBALL")"
+      echo "dry_run=$DRY_RUN"
+      echo "checks_seconds=$CHECKS_SECONDS"
+    } >>"$GITHUB_OUTPUT"
+  fi
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo "## Prepared ($MODE): $PACKAGE $VERSION"
+      echo
+      echo "- Tag: \`$TAG\` (npm tag \`$DIST_TAG\`)"
+      echo "- Tarball: \`$(basename "$TARBALL")\`, sha256 \`$SHA256\`"
+      echo "- Unit tier (scripts/ci-check.sh): passed in $((CHECKS_SECONDS / 60))m $((CHECKS_SECONDS % 60))s"
+      [ "$FORCE_RED" = none ] || echo "- force_red: the $FORCE_RED tier fails on purpose (dry run)"
+      echo
+      echo "Next: the Gateway, Control UI and live tiers test this tarball, then the release gate decides (its summary below). Nothing is published yet."
+    } >>"$GITHUB_STEP_SUMMARY"
+  fi
+  printf '\nPrepared %s (%s), sha256 %s. Nothing is published before the regression gate passes.\n' "$(basename "$TARBALL")" "$MODE" "$SHA256"
+  exit 0
+fi
+
+GATE_NOTES="$WORK/gate-notes.md"
+: >"$GATE_NOTES"
+if [ "$PHASE" = publish ]; then
+  # --- the prepared tarball and the gate's verdict (publish) ------------------------------------
+
+  step "The prepared tarball and the regression gate's verdict"
+  TARBALL="${RELEASE_TGZ:-}"
+  [ -n "$TARBALL" ] || fail "publish needs RELEASE_TGZ, the tarball prepare packed. Nothing was published."
+  if [ -d "$TARBALL" ]; then
+    shopt -s nullglob
+    tarballs=("$TARBALL"/*.tgz)
+    shopt -u nullglob
+    [ "${#tarballs[@]}" -eq 1 ] || fail "expected one tarball in $TARBALL, found ${#tarballs[@]}. Nothing was published."
+    TARBALL="${tarballs[0]}"
+  fi
+  [ -f "$TARBALL" ] || fail "no such tarball: $TARBALL. Nothing was published."
+  case "$TARBALL" in /*) ;; *) TARBALL="$PWD/$TARBALL" ;; esac
+  SHA256="$(sha256_of "$TARBALL")"
+  echo "tarball: $(basename "$TARBALL")"
+  echo "sha256:  $SHA256"
+  [ -n "${RELEASE_SHA256:-}" ] || fail "publish needs RELEASE_SHA256, the sha256 prepare printed. Nothing was published."
+  [ "$SHA256" = "$RELEASE_SHA256" ] ||
+    fail "the tarball's sha256 $SHA256 is not the prepared one ($RELEASE_SHA256). Nothing was published."
+  tgz_version="$(tar -xzOf "$TARBALL" package/package.json | env "${NO_CREDENTIALS[@]}" node -e '
+    let text = "";
+    process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => process.stdout.write(String(JSON.parse(text).version ?? "")));
+  ')" || fail "could not read the version inside $(basename "$TARBALL"). Nothing was published."
+  [ "$tgz_version" = "$VERSION" ] ||
+    fail "the tarball holds version \"$tgz_version\", not $VERSION from tag $TAG. Nothing was published."
+  [ -n "${RELEASE_GATE:-}" ] ||
+    fail "publish needs RELEASE_GATE, the regression gate's verdict for this tarball: a release publishes only after the gate passed (docs/release.md, \"Release gate\"). Nothing was published."
+  if ! GATE_LINE="$(env "${NO_CREDENTIALS[@]}" node "$ROOT/scripts/release-gate.mjs" check --gate "$RELEASE_GATE" --sha256 "$SHA256" --version "$VERSION" --notes-out "$GATE_NOTES")"; then
+    fail "the regression gate did not pass this tarball; nothing was published (docs/release.md, \"Release gate\")."
+  fi
+  echo "regression gate: $GATE_LINE"
+else
+  GATE_LINE="not run (a local dry run; release.yml runs the tiers on the packed .tgz before it publishes)"
+fi
 
 # --- release notes -----------------------------------------------------------------------------
 
@@ -211,11 +333,21 @@ step "Release notes (CHANGELOG.md)"
 NOTES_FILE=""
 NOTES_SOURCE="generated by GitHub"
 NOTES_STAMP=""
+# The gate's note (only when the owner released despite a red live tier: the reason and the red live tests) goes into the
+# notes whatever their source, before the sha256 line.
+GATE_ADDENDUM="$(cat "$GATE_NOTES")"
+SHA_LINE="sha256: $SHA256 ($(basename "$TARBALL"))"
+GENERATED_EXTRA="$SHA_LINE"
+if [ -n "$GATE_ADDENDUM" ]; then GENERATED_EXTRA="$GATE_ADDENDUM"$'\n\n'"$SHA_LINE"; fi
 # Same credential rule as the checks: repository code runs without the job tokens.
-if changelog_notes="$(env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+if changelog_notes="$(env "${NO_CREDENTIALS[@]}" \
   node "$ROOT/scripts/changelog.mjs" section "$VERSION" "$ROOT/CHANGELOG.md" 2>"$WORK/changelog-note.txt")"; then
   NOTES_FILE="$WORK/release-notes.md"
-  printf '%s\n\nsha256: %s (%s)\n' "$changelog_notes" "$SHA256" "$(basename "$TARBALL")" >"$NOTES_FILE"
+  {
+    printf '%s\n\n' "$changelog_notes"
+    [ -z "$GATE_ADDENDUM" ] || printf '%s\n\n' "$GATE_ADDENDUM"
+    printf '%s\n' "$SHA_LINE"
+  } >"$NOTES_FILE"
   NOTES_SOURCE="$(sed -n 's/^changelog: notes from //p' "$WORK/changelog-note.txt")"
   NOTES_SOURCE="CHANGELOG.md, ${NOTES_SOURCE:-the changelog}"
   if [ "$NOTES_SOURCE" = "CHANGELOG.md, Unreleased" ]; then
@@ -226,6 +358,10 @@ if changelog_notes="$(env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUES
 else
   NOTES_SOURCE="generated by GitHub ($(head -n 1 "$WORK/changelog-note.txt" 2>/dev/null | cut -c1-200))"
   echo "release notes: $NOTES_SOURCE"
+fi
+if [ -n "$GATE_ADDENDUM" ]; then
+  echo "release notes add the regression gate's note:"
+  printf '%s\n' "$GATE_ADDENDUM"
 fi
 [ -z "$NOTES_STAMP" ] || echo "release: $NOTES_STAMP"
 
@@ -440,7 +576,7 @@ if [ "$DRY_RUN" = false ]; then
   if [ -n "$NOTES_FILE" ]; then
     args=("$TAG" "$TARBALL" --title "$TAG" --notes-file "$NOTES_FILE")
   else
-    args=("$TAG" "$TARBALL" --title "$TAG" --generate-notes --notes "sha256: $SHA256 ($(basename "$TARBALL"))")
+    args=("$TAG" "$TARBALL" --title "$TAG" --generate-notes --notes "$GENERATED_EXTRA")
   fi
   if [ "$CREATE_TAG" = true ]; then args+=(--target "$RELEASE_COMMIT"); else args+=(--verify-tag); fi
   if [ "$PRERELEASE" = true ]; then args+=(--prerelease); fi
@@ -466,7 +602,8 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- ClawHub: $CLAWHUB_LINE"
     echo "- Tarball: \`$(basename "$TARBALL")\`"
     echo "- sha256: \`$SHA256\`"
-    echo "- Release notes: $NOTES_SOURCE"
+    echo "- Release notes: $NOTES_SOURCE$([ -z "$GATE_ADDENDUM" ] || echo ", plus the regression gate's note (released despite a red live tier)")"
+    echo "- Regression gate: $GATE_LINE"
     [ -z "$NOTES_STAMP" ] || echo "- $NOTES_STAMP"
     [ -z "$CLAWHUB_NOTE" ] || echo "- $CLAWHUB_NOTE"
     echo

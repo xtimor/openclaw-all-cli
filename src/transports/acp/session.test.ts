@@ -99,7 +99,7 @@ describe("AcpSession", () => {
   it("negotiates, logs in, selects the required mode, and streams one turn", async () => {
     const file = logFile();
     const session = await start({ env: { FAKE_CURSOR_LOG: file } });
-    expect(session.sessionId).toBe("fake-session-1");
+    expect(session.sessionId).toMatch(/^fake-session-[0-9a-f]{8}$/);
     expect(session.alive).toBe(true);
 
     const events = await collect(session.prompt("say:Hello there, how are you"));

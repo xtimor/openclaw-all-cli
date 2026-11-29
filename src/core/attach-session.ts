@@ -20,6 +20,8 @@ export type AttachDeps = {
   abortGraceMs: number;
   /** OpenClaw's thinking level for the run; the adapter picks the model's effort variant from it. */
   thinkingLevel?: string;
+  /** The env of a CLI process for the turn: the host's, with the temp dir moved out of the workspace (AD-7), then the home's (AD-6). */
+  processEnv: (ctx: ExecuteContext) => Record<string, string>;
 };
 
 const closedError = () =>
@@ -52,7 +54,7 @@ export async function attachSession(
 
 /** Starts the CLI process and records it in the agent home from its spawn. */
 async function openProcess(
-  { adapter, home, warn, approvals, required, thinkingLevel }: AttachDeps,
+  { adapter, home, warn, approvals, required, thinkingLevel, processEnv }: AttachDeps,
   entry: LiveEntry,
   ctx: ExecuteContext,
   mode: ExecutionMode,
@@ -71,11 +73,12 @@ async function openProcess(
       command: ctx.command,
       args,
       cwd: ctx.cwd,
-      env: { ...ctx.env, ...home.env },
+      env: processEnv(ctx),
       modelId: ctx.modelId,
       ...(thinkingLevel ? { thinkingLevel } : {}),
       executionMode: mode,
       hostShell,
+      ...(entry.hostWrites && !hostShell ? { hostWrites: true } : {}),
       // The transport can fail right after the handshake, before it creates or loads a chat.
       ...(required.length > 0 ? { requiredCapabilities: required } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),
@@ -110,7 +113,7 @@ async function openProcess(
   // more) the directory the CLI made for it goes too. The pool waits for this before it counts
   // the process as gone. A discard failure is ignored.
   if (mode === "side-question") {
-    const discard = () => adapter.discardSession?.({ env: { ...ctx.env, ...home.env }, sessionId: session.sessionId });
+    const discard = () => adapter.discardSession?.({ env: processEnv(ctx), sessionId: session.sessionId });
     entry.afterExit = session.waitForExit().then(discard, discard).then(
       () => {},
       () => {},
@@ -121,7 +124,7 @@ async function openProcess(
 
 /** Checks the opened process, then hands it to the entry: capabilities, chat claim, exit hooks. */
 async function settleOpened(
-  { adapter, home, continuity }: AttachDeps,
+  { adapter, home, continuity, processEnv }: AttachDeps,
   entry: LiveEntry,
   ctx: ExecuteContext,
   session: CliSession,
@@ -144,7 +147,7 @@ async function settleOpened(
       await session.close().catch(() => {});
       // A new chat the CLI stored is an orphan; a resumed one is the user's and stays.
       if (!resumeSessionId) {
-        await adapter.discardSession?.({ env: { ...ctx.env, ...home.env }, sessionId: session.sessionId }).catch(() => {});
+        await adapter.discardSession?.({ env: processEnv(ctx), sessionId: session.sessionId }).catch(() => {});
       }
       throw capabilityMismatch(adapter.displayName, missing);
     }

@@ -265,8 +265,7 @@ describe("cursor adapter", () => {
       const dir = mkdtempSync(join(tmpdir(), "oac-cursor-"));
       try {
         const sessions = join(dir, "acp-sessions");
-        mkdirSync(join(sessions, "fake-session-1"), { recursive: true });
-        writeFileSync(join(sessions, "fake-session-1", "store.db"), "x");
+        // The fake makes the listing's own chat folder (a new id), as Cursor does; only that one goes.
         mkdirSync(join(sessions, "other-session"), { recursive: true });
         await list({ CURSOR_CONFIG_DIR: dir });
         expect(readdirSync(sessions)).toEqual(["other-session"]);
@@ -289,13 +288,29 @@ describe("cursor adapter", () => {
       }
     });
 
+    it("says a chat is stored only by its folder in an existing chat store, and cannot tell without a store (bug 36)", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "oac-cursor-"));
+      try {
+        const stored = (sessionId: string) => cursorAdapter.sessionStored!({ env: { CURSOR_CONFIG_DIR: dir }, sessionId });
+        // No store at all: a Cursor that keeps chats elsewhere, or a home that never held one.
+        await expect(stored("user-chat")).resolves.toBeUndefined();
+        mkdirSync(join(dir, "acp-sessions", "user-chat"), { recursive: true });
+        await expect(stored("user-chat")).resolves.toBe(true);
+        await expect(stored("deleted-chat")).resolves.toBe(false);
+        await expect(stored("../acp-sessions")).resolves.toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("looks for the session directory under the HOME the child was given when no config dir is set", async () => {
       const home = mkdtempSync(join(tmpdir(), "oac-cursor-"));
       try {
         const sessions = join(home, ".cursor", "acp-sessions");
-        mkdirSync(join(sessions, "fake-session-1"), { recursive: true });
+        // The fake makes chat folders only under CURSOR_CONFIG_DIR, so the listing's chat folder is made here, under its id.
+        mkdirSync(join(sessions, "listing-session"), { recursive: true });
         mkdirSync(join(sessions, "other-session"), { recursive: true });
-        const { CURSOR_CONFIG_DIR: _unused, ...env } = fakeEnv({ HOME: home });
+        const { CURSOR_CONFIG_DIR: _unused, ...env } = fakeEnv({ HOME: home, FAKE_CURSOR_SESSION_ID: "listing-session" });
         await cursorAdapter.listModels({ command: FAKE_CURSOR_AGENT, args: cursorAdapter.launchArgs, env });
         expect(readdirSync(sessions)).toEqual(["other-session"]);
       } finally {
@@ -431,7 +446,7 @@ describe("cursor adapter", () => {
   });
 
   describe("the mode follows whether the host serves exec", () => {
-    const modeOf = async (params: { hostShell?: boolean; executionMode?: "agent" | "side-question"; start?: string; env?: Record<string, string> }) => {
+    const modeOf = async (params: { hostShell?: boolean; hostWrites?: boolean; executionMode?: "agent" | "side-question"; start?: string; env?: Record<string, string> }) => {
       const session = await cursorAdapter.open({
         command: FAKE_CURSOR_AGENT,
         args: cursorAdapter.launchArgs,
@@ -440,6 +455,7 @@ describe("cursor adapter", () => {
         env: fakeEnv({ FAKE_CURSOR_START_MODE: params.start ?? "plan", ...params.env }),
         modelId: "auto",
         ...(params.hostShell === undefined ? {} : { hostShell: params.hostShell }),
+        ...(params.hostWrites === undefined ? {} : { hostWrites: params.hostWrites }),
         ...(params.executionMode ? { executionMode: params.executionMode } : {}),
         onPermissionRequest: async () => "reject_once",
       });
@@ -460,8 +476,15 @@ describe("cursor adapter", () => {
       expect(await modeOf({ hostShell: false, start: "agent" })).toBe("mode:ask");
     });
 
+    it("is exactly agent without exec when the host offers tools that change files (#102: ask mode refused every write)", async () => {
+      expect(await modeOf({ hostShell: false, hostWrites: true })).toBe("mode:agent");
+      expect(await modeOf({ hostWrites: true, start: "ask" })).toBe("mode:agent");
+      expect(await modeOf({ hostShell: false, hostWrites: false, start: "agent" })).toBe("mode:ask");
+    });
+
     it("is exactly ask for a side question, whatever the host serves", async () => {
       expect(await modeOf({ hostShell: true, executionMode: "side-question" })).toBe("mode:ask");
+      expect(await modeOf({ hostWrites: true, executionMode: "side-question" })).toBe("mode:ask");
     });
   });
 
