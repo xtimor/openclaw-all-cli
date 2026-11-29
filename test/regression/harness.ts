@@ -10,7 +10,6 @@ import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
 import {
   openclaw,
   openclawAsync,
-  openclawVersion as isolatedOpenclawVersion,
   startGateway,
   waitFor,
   type OpenClawResult,
@@ -48,15 +47,19 @@ function guardedDescribe(): typeof describe {
   return describe;
 }
 
+let readVersion: [number, number, number] | undefined;
 /**
- * The OpenClaw version under test as `[year, month, patch]`: the live harness's reading (`OPENCLAW_VERSION`, which
- * scripts/regression.sh exports, else `openclaw --version`). Throws where that reading found no version, so no check
- * runs on a guessed one.
+ * The OpenClaw version under test as `[year, month, patch]`: `OPENCLAW_VERSION` (scripts/regression.sh exports it), else
+ * `openclaw --version`. Throws with the text it read when that holds no version, so no check runs on a guessed one;
+ * only a good reading is kept, so the next call reads again. (Not the live harness's `openclawVersion`: that one keeps a
+ * failed reading as `[0, 0, 0]` for the rest of the run.)
  */
 export function openclawVersion(): [number, number, number] {
-  const version = isolatedOpenclawVersion();
-  if (version[0] === 0) throw new Error(`Cannot tell the OpenClaw version (OPENCLAW_VERSION is '${process.env.OPENCLAW_VERSION ?? ""}').`);
-  return version;
+  if (readVersion) return readVersion;
+  const text = process.env.OPENCLAW_VERSION?.trim() || openclaw(["--version"], { timeoutMs: 60_000 }).stdout;
+  const match = /\b(\d{4})\.(\d{1,2})\.(\d{1,3})\b/.exec(text);
+  if (!match) throw new Error(`Cannot tell the OpenClaw version from '${text.slice(0, 200)}' (OPENCLAW_VERSION is '${process.env.OPENCLAW_VERSION ?? ""}').`);
+  return (readVersion = [Number(match[1]), Number(match[2]), Number(match[3])]);
 }
 
 /**
@@ -350,23 +353,39 @@ export async function waitCatalog(port: number, holds: (ids: string[]) => boolea
   return last;
 }
 
+/** The whole of a `startRegressionGateway` call (health, catalog and startup waits): see its Budget note. */
+export const GATEWAY_START_BUDGET_MS = 180_000;
+
+/** How long an empty `models.list` ends the catalog wait once the Gateway logged that its catalog fetch failed. */
+const CATALOG_FAILED_EMPTY_MS = 5_000;
+
+/** The Gateway's own report that it could not fetch its model catalog (OpenClaw 2026.11+ takes it from catalog.openclaw.ai). */
+const CATALOG_FETCH_FAILED = "remote model catalog refresh failed";
+
 /**
  * `startGateway`, then a wait until the Gateway's catalog lists a `cursor-cli/` model: the plugin's catalog
  * loads several seconds after the port opens (about 12 s on OpenClaw 2026.10.3), and a turn before it sees no
  * plugin rows. Throws (after stopping the Gateway) when other providers are listed but cursor-cli never is, or
  * when `models.list` keeps failing.
  *
- * An OpenClaw whose successful `models.list` calls list no model at all for `emptyMs` (2026.11.10 offline: its
- * catalog comes from catalog.openclaw.ai, so the list is empty for every provider) cannot show readiness this
- * way: the wait then ends with `catalog: "empty"` and the turns themselves are the check. `emptyMs` defaults to 30 s
- * where the catalog runs offline (`runsOfflineCatalog`; it loads about 12 s after the port opens) and to 5 s where it
- * does not (there the list stays empty however long the wait). Then (and with `waitForCatalog: false` too) it waits until
- * the Gateway has started its sidecars (`waitStartupSidecars`), so the first turn is not refused as sent during startup.
+ * An OpenClaw whose successful `models.list` calls list no model at all for `emptyMs` (default 30 s) cannot show
+ * readiness this way: the wait then ends with `catalog: "empty"` and the turns themselves are the check. That is
+ * OpenClaw 2026.11+ where catalog.openclaw.ai cannot be reached: its catalog comes from there, so the list stays empty
+ * for every provider however long the wait. The wait ends after 5 s instead only when the Gateway itself reports that
+ * cause (its log line `remote model catalog refresh failed`, read from `logFile` or from a log the start keeps itself)
+ * on a version that does not run the catalog offline: 2026.10.x logs that line too, but lists the plugin's rows about
+ * 12 s after the port opens. A caller's own `emptyMs` is used as given. Then (and with `waitForCatalog: false` too) it
+ * waits until the Gateway has started its sidecars (`waitStartupSidecars`), so the first turn is not refused as sent
+ * during startup.
  *
- * Budget: the health wait and the readiness wait take at most `timeoutMs` each, plus one call and a stop, so
- * the whole start stays well under a 300 s hook. `onStarted` gets the stop function as soon as the Gateway
- * answers, so a caller's `afterAll` can stop it even when the readiness wait is cut short. `waitForCatalog: false`
- * skips the readiness wait (`catalog: "skipped"`), for a Gateway whose config does not make it load the plugin at start.
+ * Budget: one deadline, `timeoutMs` (default `GATEWAY_START_BUDGET_MS`, 180 s) after the call, for the health wait, the
+ * catalog wait and the startup wait together. A wait in progress at the deadline can overrun it by one call (a health
+ * or `models.list` call: 15 s at most; a `/readyz` read: 5 s), and a failed start then stops the Gateway (15 s at most),
+ * so the start's own error comes within about 210 s: before the 300 s hook (`REGRESSION_TIMEOUT_MS`), with room for
+ * what the hook does before and after it (config writes, `launchBrowser`: 30 s at most). `onStarted` gets the stop
+ * function as soon as the Gateway answers, so a caller's `afterAll` can stop it even when a wait is cut short.
+ * `waitForCatalog: false` skips the catalog wait (`catalog: "skipped"`), for a Gateway whose config does not make it
+ * load the plugin at start.
  */
 export async function startRegressionGateway(
   port: number,
@@ -377,7 +396,7 @@ export async function startRegressionGateway(
     waitForCatalog?: boolean;
     /**
      * The caller's checks need the catalog's cursor-cli rows (pass `runsOfflineCatalog()`, the version decides, not what the
-     * start saw): the waits default to 120 s each, and a start that never lists cursor-cli throws instead of ending `empty`.
+     * start saw): no empty list ends the wait, and a start that never lists cursor-cli throws instead of ending `empty`.
      */
     requireCatalog?: boolean;
     onStarted?: (stop: () => Promise<void>) => void;
@@ -385,59 +404,84 @@ export async function startRegressionGateway(
     env?: Record<string, string>;
   } = {},
 ): Promise<RegressionGateway> {
-  const { requireCatalog = false, logFile } = options;
-  const { timeoutMs = requireCatalog ? 120_000 : 90_000, emptyMs = requireCatalog ? 120_000 : runsOfflineCatalog() ? 30_000 : 5_000 } = options;
-  // No secret reaches the tier: the fake CLI needs no key, and a real one must not leak into a fresh state.
-  const gateway = await startGateway(port, {
-    timeoutMs,
-    omitEnv: ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"],
-    ...(options.env ? { env: options.env } : {}),
-    ...(logFile === undefined ? {} : { logFile }),
-  });
+  const { requireCatalog = false, logFile, timeoutMs = GATEWAY_START_BUDGET_MS } = options;
+  const deadline = Date.now() + timeoutMs;
+  const left = () => Math.max(0, deadline - Date.now());
+  // The catalog wait reads the Gateway's log: without a caller's log file, the start keeps one of its own.
+  const ownLogDir = logFile === undefined ? mkdtempSync(join(tmpdir(), "oac-regression-gateway-log-")) : undefined;
+  const logPath = logFile ?? join(ownLogDir!, "gateway.log");
+  const dropOwnLog = () => {
+    if (ownLogDir) rmSync(ownLogDir, { recursive: true, force: true });
+  };
+  let gateway: TestGateway;
+  try {
+    // No secret reaches the tier: the fake CLI needs no key, and a real one must not leak into a fresh state.
+    gateway = await startGateway(port, {
+      timeoutMs,
+      omitEnv: ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"],
+      ...(options.env ? { env: options.env } : {}),
+      logFile: logPath,
+    });
+  } catch (error) {
+    dropOwnLog();
+    throw error;
+  }
   let stopped: Promise<void> | undefined;
   const stop = () =>
     (stopped ??= (async () => {
-      // OpenClaw starts workers (and the plugin its CLIs) in process groups of their own: note the tree first.
-      const before = gatewayProcesses(gateway.pid);
-      await gateway.stop();
-      const now = processTable();
-      // Only a pid that still runs the same command line is ours; a recycled pid is left alone.
-      for (const row of before) if (now.get(row.pid)?.args === row.args) killPid(row.pid);
+      try {
+        // OpenClaw starts workers (and the plugin its CLIs) in process groups of their own: note the tree first.
+        const before = gatewayProcesses(gateway.pid);
+        await gateway.stop();
+        const now = processTable();
+        // Only a pid that still runs the same command line is ours; a recycled pid is left alone.
+        for (const row of before) if (now.get(row.pid)?.args === row.args) killPid(row.pid);
+      } finally {
+        dropOwnLog();
+      }
     })());
   options.onStarted?.(stop);
+  const started = (catalog: RegressionGateway["catalog"]): RegressionGateway => ({ ...gateway, catalog, stop, ...(logFile === undefined ? {} : { log: logFile }) });
   if (options.waitForCatalog === false) {
     try {
-      await waitStartupSidecars(port, timeoutMs);
+      await waitStartupSidecars(port, left());
     } catch (error) {
       await stop();
       throw error;
     }
-    return { ...gateway, catalog: "skipped", stop, ...(logFile === undefined ? {} : { log: logFile }) };
+    return started("skipped");
   }
   try {
-    const started = Date.now();
+    const emptyMs = options.emptyMs ?? 30_000;
+    const shortEmpty = options.emptyMs === undefined && !runsOfflineCatalog();
+    // eslint-disable-next-line no-control-regex
+    const fetchFailed = () => existsSync(logPath) && readFileSync(logPath, "utf8").replace(/\u001b\[[0-9;]*m/g, "").includes(CATALOG_FETCH_FAILED);
+    const waitStarted = Date.now();
     let sawModels = false;
     let lastError: string | undefined;
     let catalog: RegressionGateway["catalog"] | undefined;
-    while (catalog === undefined && Date.now() - started < timeoutMs) {
+    while (catalog === undefined && left() > 0) {
       const rows = cursorCatalog(port);
+      const quiet = Date.now() - waitStarted;
       if ("error" in rows) lastError = rows.error;
       else if (rows.cursor.length > 0) catalog = "cursor-cli";
       else if (rows.all > 0) sawModels = true;
-      else if (!sawModels && Date.now() - started >= emptyMs) catalog = "empty";
-      if (catalog === undefined) await new Promise((resolve) => setTimeout(resolve, 2_000));
+      else if (!sawModels && !requireCatalog && (quiet >= emptyMs || (shortEmpty && quiet >= CATALOG_FAILED_EMPTY_MS && fetchFailed()))) catalog = "empty";
+      if (catalog === undefined && left() > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, left())));
     }
     if (catalog === undefined) {
+      if (requireCatalog && !sawModels && lastError === undefined) {
+        throw new Error(`OpenClaw ${process.env.OPENCLAW_VERSION} runs the catalog offline, but the Gateway on port ${port} listed no cursor-cli model in ${timeoutMs} ms.`);
+      }
       throw new Error(
         sawModels
           ? `The Gateway on port ${port} never listed a cursor-cli model: the plugin's catalog did not load.`
           : `The Gateway on port ${port} gave no usable models.list answer. Last failure: ${lastError ?? "none"}`,
       );
     }
-    if (requireCatalog && catalog !== "cursor-cli") throw new Error(`OpenClaw ${process.env.OPENCLAW_VERSION} runs the catalog offline, but it never listed cursor-cli.`);
-    await waitStartupSidecars(port, timeoutMs);
+    await waitStartupSidecars(port, left());
     if (catalog === "empty") console.warn(`The Gateway on port ${port} lists no model at all; the turns alone show whether the plugin works.`);
-    return { ...gateway, catalog, stop, ...(logFile === undefined ? {} : { log: logFile }) };
+    return started(catalog);
   } catch (error) {
     await stop();
     throw error;
@@ -470,7 +514,8 @@ async function waitStartupSidecars(port: number, timeoutMs: number): Promise<voi
     });
   const started = Date.now();
   let last = "";
-  while (Date.now() - started < timeoutMs) {
+  // At least one read, also with no time left.
+  do {
     try {
       last = await readyz();
       const body: unknown = JSON.parse(last);
@@ -480,8 +525,8 @@ async function waitStartupSidecars(port: number, timeoutMs: number): Promise<voi
       // Not JSON (no such route) is no startup signal; a failed request is tried again.
       if (last !== "" && !last.trimStart().startsWith("{")) return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
+    if (Date.now() - started < timeoutMs) await new Promise((resolve) => setTimeout(resolve, 250));
+  } while (Date.now() - started < timeoutMs);
   throw new Error(`The Gateway on port ${port} was still starting its sidecars after ${timeoutMs} ms. Last /readyz: ${last.slice(0, 300)}`);
 }
 

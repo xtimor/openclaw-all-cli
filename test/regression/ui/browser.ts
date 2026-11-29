@@ -29,7 +29,8 @@ export function uiArtifactDir(): string {
 export async function launchBrowser(): Promise<Browser> {
   const { chromium } = await import("playwright");
   const executablePath = process.env.OPENCLAW_ALL_CLI_CHROMIUM?.trim();
-  return chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  // 30 s at most, so a hook that started a Gateway first still fails on its own error (see `startRegressionGateway`).
+  return chromium.launch({ headless: true, timeout: 30_000, ...(executablePath ? { executablePath } : {}) });
 }
 
 export type UiPage = {
