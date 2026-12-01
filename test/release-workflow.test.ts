@@ -172,8 +172,23 @@ describe("release.yml: nothing publishes while a tier is red", () => {
     expect(publish).toContain("RELEASE_TGZ: ${{ runner.temp }}/release-tgz");
   });
 
-  it("only publish holds a secret; only publish and issues a write permission (issues: write alone); no secrets: inherit", () => {
-    expect(RELEASE).not.toMatch(/^\s*secrets:\s*inherit/m);
+  it("only the live call passes secrets: inherit (backlog 44: the called live job saw an empty key without it); no other job or call does", () => {
+    expect(RELEASE.match(/^\s*secrets:/gm)).toHaveLength(1);
+    expect(job("live")).toMatch(/\n {4}secrets: inherit\n/);
+    for (const [id, text] of jobs) if (id !== "live") expect(text, id).not.toMatch(/^\s*secrets:/m);
+  });
+
+  it("regression.yml names only CURSOR_API_KEY, only in its live job, and never the whole secrets context (the live call inherits every repository secret)", () => {
+    const named = [...REGRESSION.matchAll(/secrets\s*(\.\s*[A-Za-z0-9_]+|\[|\))/g)].map((m) => m[0].replace(/\s/g, ""));
+    expect(new Set(named)).toEqual(new Set(["secrets.CURSOR_API_KEY"]));
+    expect(REGRESSION).not.toMatch(/toJSON\(\s*secrets\s*\)|secrets\s*\[/);
+    for (const [id, text] of jobsOf(REGRESSION)) {
+      if (id === "live") expect(text).toContain("CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}");
+      else expect(text, id).not.toMatch(/secrets/);
+    }
+  });
+
+  it("only publish holds a secret; only publish and issues a write permission (issues: write alone)", () => {
     for (const [id, text] of jobs) {
       const secrets = [...text.matchAll(/secrets\.[A-Z0-9_]+[^}]*/g)].map((m) => m[0].trim());
       const writes = [...text.matchAll(/^\s+([a-z-]+): write/gm)].map((m) => m[1]);

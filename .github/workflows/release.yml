@@ -17,7 +17,8 @@ name: Release
 #   publish  scripts/release.sh publish: only on the gate's pass, the same .tgz (its sha256 checked again); a dry run
 #            runs npm and ClawHub publish dry runs here
 # A dry run runs every job the same way, the tiers included. Only `publish` has a secret or a write permission besides
-# `issues`, whose only write is `issues: write` with the run's GITHUB_TOKEN.
+# `issues`, whose only write is `issues: write` with the run's GITHUB_TOKEN; the `live` call passes `secrets: inherit` so
+# that the called live job gets the Cursor key of its environment `regression`, the only secret regression.yml names.
 on:
   push:
     tags: ['v*']
@@ -116,8 +117,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The tiers test the prepared tarball (`tgz_artifact`). No `secrets: inherit`: the live job reads CURSOR_API_KEY from
-  # its own environment `regression`, and NPM_TOKEN and CLAWHUB_TOKEN never reach a tier.
+  # The tiers test the prepared tarball (`tgz_artifact`). Only the `live` call has `secrets: inherit` (backlog 44): without
+  # it the called live job read an empty CURSOR_API_KEY from its environment `regression` (release dry run 46260369274),
+  # while a dispatch of regression.yml itself read the key. `gateway` and `ui` get no secret. Inherit puts the caller's
+  # repository secrets into regression.yml's `secrets` context, but a job reaches a secret only by naming it, and
+  # regression.yml names only the secret CURSOR_API_KEY, only in its `live` job (test/release-workflow.test.ts pins both):
+  # NPM_TOKEN and CLAWHUB_TOKEN are named in `publish` alone.
   gateway:
     needs: prepare
     permissions:
@@ -151,6 +156,7 @@ jobs:
       live_turn_cap: 400
       tgz_artifact: ${{ needs.prepare.outputs.tgz_artifact }}
       force_red: ${{ inputs.force_red == 'live' }}
+    secrets: inherit
 
   # Runs whatever the tiers did (a failed prepare or tier is red, never skipped past), unless the run was cancelled.
   gate:

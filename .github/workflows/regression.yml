@@ -12,7 +12,8 @@ name: Regression
 # push or schedule does. Artifacts are named per tier (`regression-…` for gateway, `regression-ui-…` for ui,
 # `regression-live-…` for live), so tiers can run in one workflow run. One secret, `CURSOR_API_KEY` of the environment
 # `regression`, and only in the `live` job; the gateway and ui tiers run on the fake cursor-agent and the script unsets
-# any Cursor key.
+# any Cursor key. release.yml's `live` call passes `secrets: inherit` (backlog 44: without it the called job read an
+# empty key), so this workflow must keep naming no other secret and never the whole `secrets` context.
 on:
   workflow_call:
     inputs:
