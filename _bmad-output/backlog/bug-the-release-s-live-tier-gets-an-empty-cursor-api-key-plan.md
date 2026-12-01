@@ -3,7 +3,7 @@ title: "The release's live tier gets an empty CURSOR_API_KEY"
 type: 'bugfix'
 ticket: '44'
 created: '2026-12-01'
-status: in-review
+status: done
 baseline_revision: 'f3f4bf1748742b7d43105957c1366627b9e723cf'
 route: 'oneshot'
 route_source: 'coordinator'
@@ -72,3 +72,7 @@ Oneshot: one workflow key, comments, one test rewritten and one added, doc lines
 - actionlint: not run here (not installed; fetching it was refused in this session); CI's `actionlint` job runs it on the pull request.
 - Not verifiable here: the key reaching the called `live` job; the next release dry run's "Cursor key" step shows it.
 - After review patch round 1 (both tickets, 2026-12-01): `scripts/ci-check.sh` green again (`npm test` 79 files passed and 35 skipped, 2369 tests passed and 114 skipped; build, allowlist, pack, install smoke).
+
+## Auto Run Result
+
+- 2026-12-01: built by an implementer subagent in a worktree; context-free quick review (workflow.quick_lenses) by the coordinator; every finding triaged as patch and fixed by the same implementer (see Review Triage Log); `scripts/ci-check.sh` green on the final tree (2369 tests passed, 114 skipped). Status done. Live check of the fix: the next release dry run on `main`.

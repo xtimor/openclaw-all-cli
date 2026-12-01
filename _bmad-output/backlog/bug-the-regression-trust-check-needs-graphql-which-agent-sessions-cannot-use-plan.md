@@ -3,7 +3,7 @@ title: 'The regression trust check needs GraphQL, which agent sessions cannot us
 type: 'bugfix'
 ticket: '43'
 created: '2026-12-01'
-status: in-review
+status: done
 baseline_revision: 'f3f4bf1748742b7d43105957c1366627b9e723cf'
 route: 'oneshot'
 route_source: 'coordinator'
@@ -74,3 +74,7 @@ Oneshot: doc rules, their pins, and records; no plugin, script or workflow code.
 - `grep -rn 'gh api graphql\|lastEditedAt' docs/`: only identity.md item 4 (the rule that says it fails).
 - Not run: a real agent session applying the new trust check to a regression issue (needs a scheduled run; #116 to #119 are in triage now).
 - After review patch round 1 (both tickets, 2026-12-01): `scripts/ci-check.sh` green again (`npm test` 79 files passed and 35 skipped, 2369 tests passed and 114 skipped; build, allowlist, pack, install smoke).
+
+## Auto Run Result
+
+- 2026-12-01: built by an implementer subagent in a worktree; context-free quick review (workflow.quick_lenses) by the coordinator; every finding triaged as patch and fixed by the same implementer (see Review Triage Log); `scripts/ci-check.sh` green on the final tree (2369 tests passed, 114 skipped). Status done. Live check of the fix: the next release dry run on `main`.
