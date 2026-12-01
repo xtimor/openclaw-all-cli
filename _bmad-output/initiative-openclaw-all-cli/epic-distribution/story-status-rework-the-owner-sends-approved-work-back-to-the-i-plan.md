@@ -122,6 +122,7 @@ Decisions:
 - The earlier approval must still hold: the owner's own-click `status:approved` newer than the issue's last close and reopen (the rule of a carried-over approval). Without one, or without an earlier `<!-- issue-impl -->` comment, or without an owner comment after it, the run asks the owner (`status:blocked`) and never builds.
 - A corrected text for a post that is already published cannot edit it: the workflow posts it as the next reply on the thread (3.26 rounds). The comment says so.
 - The relay allows removing `status:rework` (as for `status:approved`).
+- Superseded (backlog 43, 2026-12-01): the GraphQL `editor` read for an edited owner comment is gone. Agent sessions refuse GraphQL, so every edited owner comment silently became data. An edited owner comment now counts only when its REST `updated_at` is before the latest own-click `labeled status:rework` event; an edit at or after the click is data, and the answer says so. The records below stay as they were.
 
 ## Plan Change Log
 

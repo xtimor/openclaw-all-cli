@@ -35,6 +35,31 @@ function jobsOf(text: string): Map<string, string> {
   return jobs;
 }
 
+/**
+ * Every use of the `secrets` context in a workflow that release.yml calls with `secrets: inherit` (backlog 44), except
+ * `secrets.CURSOR_API_KEY` in the `live` job: "<job>: <the text from the word on>". GitHub context names are
+ * case-insensitive, so any case of the word counts, and so does any form (a property, an index, the bare context in a
+ * function). Only whole comment lines are left out; a trailing comment that names secrets fails too (fail closed).
+ */
+function secretUses(workflow: string): string[] {
+  const text = workflow
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n");
+  const start = text.indexOf("\njobs:\n");
+  const parts: Array<[string, string]> = [["(top level)", start < 0 ? text : text.slice(0, start)]];
+  if (start >= 0) parts.push(...jobsOf(text.slice(start)).entries());
+  const found: string[] = [];
+  for (const [id, part] of parts) {
+    for (const m of part.matchAll(/\bsecrets\b/gi)) {
+      const rest = part.slice(m.index);
+      const allowed = id === "live" && /^secrets\.CURSOR_API_KEY(?![\w.])/.test(rest);
+      if (!allowed) found.push(`${id}: ${rest.slice(0, 40).split("\n")[0]!.replace(/\s*}}.*$/, "")}`);
+    }
+  }
+  return found;
+}
+
 const jobs = jobsOf(RELEASE);
 const job = (id: string) => {
   const text = jobs.get(id);
@@ -172,8 +197,41 @@ describe("release.yml: nothing publishes while a tier is red", () => {
     expect(publish).toContain("RELEASE_TGZ: ${{ runner.temp }}/release-tgz");
   });
 
-  it("only publish holds a secret; only publish and issues a write permission (issues: write alone); no secrets: inherit", () => {
-    expect(RELEASE).not.toMatch(/^\s*secrets:\s*inherit/m);
+  it("only the live call passes secrets: inherit (backlog 44: the called live job saw an empty key without it); no other job or call does", () => {
+    expect(RELEASE.match(/^\s*secrets:/gm)).toHaveLength(1);
+    expect(job("live")).toMatch(/\n {4}secrets: inherit\n/);
+    for (const [id, text] of jobs) if (id !== "live") expect(text, id).not.toMatch(/^\s*secrets:/m);
+  });
+
+  it("regression.yml names only CURSOR_API_KEY, only in its live job, and never the whole secrets context (the live call inherits every repository and organization secret)", () => {
+    expect(secretUses(REGRESSION)).toEqual([]);
+    expect(jobsOf(REGRESSION).get("live")).toContain("CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}");
+  });
+
+  it("the secrets check refuses every other way to reach a secret, in any case, and in any other job", () => {
+    const workflow = (live: string, other = "") =>
+      `on: push\n# a comment may say secrets.NPM_TOKEN\njobs:\n  live:\n    steps:\n      - run: x\n        env:\n          K: ${live}\n  tier:\n    steps:\n      - run: y ${other}\n`;
+    expect(secretUses(workflow("${{ secrets.CURSOR_API_KEY }}"))).toEqual([]);
+    for (const bad of [
+      "${{ secrets.NPM_TOKEN }}",
+      "${{ toJSON(secrets) }}",
+      "${{ toJSON(secrets.NPM_TOKEN) }}",
+      "${{ join(secrets.*, ',') }}",
+      "${{ contains(secrets, 'x') }}",
+      "${{ secrets }}",
+      "${{ secrets['NPM_TOKEN'] }}",
+      "${{ SECRETS.NPM_TOKEN }}",
+      "${{ Secrets.CURSOR_API_KEY }}",
+      "${{ secrets.CURSOR_API_KEY_2 }}",
+      "${{ secrets . CURSOR_API_KEY }}",
+    ]) {
+      expect(secretUses(workflow(bad)), bad).not.toEqual([]);
+    }
+    expect(secretUses(workflow("${{ secrets.CURSOR_API_KEY }}", "${{ secrets.CURSOR_API_KEY }}"))).toEqual(["tier: secrets.CURSOR_API_KEY"]);
+    expect(secretUses(`env:\n  K: \${{ secrets.CURSOR_API_KEY }}\n${workflow("${{ secrets.CURSOR_API_KEY }}").slice(9)}`)).toEqual(["(top level): secrets.CURSOR_API_KEY"]);
+  });
+
+  it("only publish holds a secret; only publish and issues a write permission (issues: write alone)", () => {
     for (const [id, text] of jobs) {
       const secrets = [...text.matchAll(/secrets\.[A-Z0-9_]+[^}]*/g)].map((m) => m[0].trim());
       const writes = [...text.matchAll(/^\s+([a-z-]+): write/gm)].map((m) => m[1]);
