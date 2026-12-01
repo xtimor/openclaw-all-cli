@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { connect, type Socket } from "node:net";
+import { connect, createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe } from "vitest";
+import { afterAll, describe } from "vitest";
 import type { LiveSessionCapability, LiveSessionHandle } from "../../src/core/sdk-types.ts";
+import { MOCK_API_SCRIPT } from "../fixtures/paths.ts";
 
 /**
  * Live tests drive the real `cursor-agent` through the isolated OpenClaw. They run only with
@@ -17,7 +18,49 @@ export const LIVE_TIMEOUT_MS = 300_000;
 
 export const LIVE = process.env.OPENCLAW_ALL_CLI_LIVE === "1";
 
-export const describeLive: typeof describe = LIVE ? describe : (describe.skip as typeof describe);
+/** One process a live test started: a Gateway (`startGateway`) or a mock API server (`startMockApi`). */
+type Running = { what: string; stop(): Promise<void>; killNow(): void };
+
+/** What this test process started and has not seen exit (backlog 47). */
+const running = new Set<Running>();
+
+/**
+ * Stops every Gateway and mock API server this test process started and has not stopped, and returns what it stopped.
+ * A test stops its own; this catches what a failed try or test left behind. On OpenClaw 2026.11 a Gateway left
+ * running owns the state root, so every later `agent --local` is refused ("requires exclusive offline state
+ * ownership") and no other Gateway starts on it; a child that holds the test worker's stderr keeps Vitest from
+ * ever closing that worker, so the run never exits (backlog 47).
+ */
+export async function stopLeftovers(): Promise<string[]> {
+  const left = [...running];
+  for (const item of left) await item.stop();
+  return left.map((item) => item.what);
+}
+
+// A worker that exits with something still running (a crash, a forced stop) takes it along, synchronously.
+process.once("exit", () => {
+  for (const item of running) item.killNow();
+});
+
+/**
+ * `describe` for a live group, skipped without `OPENCLAW_ALL_CLI_LIVE=1`. It registers one `afterAll` before the
+ * group's own hooks, so it runs after them (Vitest runs `afterAll` hooks in reverse order): it stops whatever the group
+ * left running (`stopLeftovers`) and names it on stderr.
+ */
+export const describeLive: typeof describe = LIVE
+  ? ((name: string, factory?: () => void, timeout?: number) =>
+      describe(
+        name,
+        () => {
+          afterAll(async () => {
+            const left = await stopLeftovers();
+            if (left.length > 0) console.warn(`live harness: stopped what "${name}" left running: ${left.join(", ")}`);
+          }, 120_000);
+          factory?.();
+        },
+        timeout,
+      )) as unknown as typeof describe
+  : (describe.skip as typeof describe);
 
 const DEV_SCRIPT = fileURLToPath(new URL("../../scripts/dev-openclaw.sh", import.meta.url));
 
@@ -268,6 +311,10 @@ export async function startGateway(
     ),
     ...options.env,
   };
+  // An earlier try of the same test may still hold the port: stop it (backlog 47). Anything else there is not ours,
+  // and its health answer would pass for this Gateway's: refuse.
+  for (const item of running) if (item.what === gatewayName(port)) await item.stop();
+  if (await portAnswers(port)) throw new Error(`Port ${port} is already in use (an isolated Gateway this test process did not start?): not starting a Gateway there.`);
   const log = options.logFile === undefined ? undefined : openSync(options.logFile, "a");
   const child = spawn(DEV_SCRIPT, ["run", "gateway", "run", "--allow-unconfigured", "--auth", "none", "--port", String(port)], {
     env,
@@ -301,14 +348,107 @@ export async function startGateway(
   const kill = signalPid("SIGKILL");
   const terminate = signalPid("SIGTERM");
   const interrupt = signalPid("SIGINT");
+  const killGroupNow = () => {
+    if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  };
+  // For `stopLeftovers`: the plain stop, then SIGKILL to the group when the Gateway outlived it.
+  const entry: Running = {
+    what: gatewayName(port),
+    stop: async () => {
+      await stop();
+      killGroupNow();
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+      running.delete(entry);
+    },
+    killNow: killGroupNow,
+  };
+  running.add(entry);
+  void exited.then(() => running.delete(entry));
+  const gone = () => child.exitCode !== null || child.signalCode !== null;
   const deadline = Date.now() + (options.timeoutMs ?? 120_000);
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !gone()) {
     const probe = openclaw(["gateway", "call", "health", "--port", String(port), "--json", "--timeout", "5000"], { timeoutMs: 15_000 });
-    if (probe.status === 0) return { port, env: { OPENCLAW_GATEWAY_PORT: String(port) }, pid: child.pid!, stop, terminate, interrupt, kill };
+    // The answer counts only while this Gateway runs: anything else on the port is not it.
+    if (probe.status === 0 && !gone()) return { port, env: { OPENCLAW_GATEWAY_PORT: String(port) }, pid: child.pid!, stop, terminate, interrupt, kill };
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
-  await stop();
+  if (gone()) {
+    running.delete(entry);
+    throw new Error(`The isolated Gateway on port ${port} exited (${child.exitCode ?? child.signalCode}) before it answered.`);
+  }
+  await entry.stop();
   throw new Error(`The isolated Gateway did not answer on port ${port}.`);
+}
+
+/** The name `startGateway` keeps a Gateway under in the list of what runs. */
+const gatewayName = (port: number) => `Gateway on port ${port}`;
+
+/** Whether something accepts TCP connections on 127.0.0.1:`port` (within 2 s). */
+function portAnswers(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const done = (answer: boolean) => {
+      socket.destroy();
+      resolve(answer);
+    };
+    socket.setTimeout(2_000, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+export type MockApi = {
+  /** The port the mock listens on (127.0.0.1). */
+  port: number;
+  /** SIGTERM, then wait for the exit (5 s at most, then SIGKILL). */
+  stop(): Promise<void>;
+};
+
+/**
+ * Starts the mock API model (`MOCK_API_SCRIPT`: an OpenAI-compatible API that answers every request with
+ * `MOCK_API_REPLY`, or its default) logging requests to `requestLog`, and waits until it listens. Its stderr is piped
+ * and copied, never inherited: a mock left running must not hold the test worker's stderr, or Vitest never closes the
+ * worker (backlog 47). `stopLeftovers` stops one a test did not.
+ */
+export async function startMockApi(requestLog: string, env: Record<string, string> = {}): Promise<MockApi> {
+  const child = spawn(process.execPath, [MOCK_API_SCRIPT, requestLog], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
+  child.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const killNow = () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  };
+  const entry: Running = {
+    what: "mock API server",
+    stop: async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+      killNow();
+      await exited;
+      running.delete(entry);
+    },
+    killNow,
+  };
+  running.add(entry);
+  void exited.then(() => running.delete(entry));
+  try {
+    const port = await new Promise<number>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code, signal) => reject(new Error(`The mock API exited (${code ?? signal}) before it listened.`)));
+      child.stdout.on("data", (chunk: Buffer) => {
+        const match = /listening (\d+)/.exec(chunk.toString("utf8"));
+        if (match) resolve(Number(match[1]));
+      });
+    });
+    return { port, stop: entry.stop };
+  } catch (error) {
+    await entry.stop();
+    throw error;
+  }
 }
 
 export type ApprovalClient = {
