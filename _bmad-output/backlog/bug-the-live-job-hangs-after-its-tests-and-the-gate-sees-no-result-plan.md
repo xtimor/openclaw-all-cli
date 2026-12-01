@@ -43,10 +43,22 @@ Oneshot: one new script, the tier's call, the result writer, the workflow, tests
 - End marker: the tries file. `test/live/tries-reporter.ts` writes it in `onTestRunEnd`, after the JSON reporter (reporters run in order), so it exists only once the run is over.
 - `scripts/regression.sh`: `LIVE_BUDGET_MINUTES` (default 105) and `LIVE_EXIT_GRACE_SECONDS` (default 120), validated with the turn cap; the live Vitest runs through `run-bounded.sh`; a non-empty `stopped.txt` adds `--stopped "live tier: Vitest <reason>"` and forces a non-zero status. Header and usage updated.
 - `scripts/regression-result.mjs`: `--stopped <reason>` appends the reason to `failed` and turns a passed result into failed.
-- `.github/workflows/regression.yml` `live` job: `timeout-minutes` 130 (was 120), tier step env `LIVE_BUDGET_MINUTES: "105"`; "Collect the failure logs" and its upload run on `failure() || cancelled()`. Why 130: one full run measured 86 min (MEMORY.md); 105 min of tests plus about 25 for setup (install, build, cursor-agent), the token reader (60 s wait) and the post steps keeps the job under its limit, so the watchdog, not GitHub, ends a stuck run. The previous 120 left no room once the tests ran long.
+- `.github/workflows/regression.yml` `live` job: `timeout-minutes` 130 (was 120), tier step env `LIVE_BUDGET_MINUTES: "105"`; "Collect the failure logs" and its upload run on `failure() || cancelled()`. Why 130: one full run measured 86 min (MEMORY.md); 105 min of tests plus about 25 for setup (install, build, cursor-agent), the token reader (60 s wait) and the post steps keeps the job under its limit, so the watchdog, not GitHub, ends a stuck run. The previous 120 left no room once the tests ran long. Only the tests are bounded: setup before Vitest (npm, the OpenClaw install, build, cursor-agent download) has no bound of its own, so the 25-minute margin is an estimate, to confirm on the next release run (its step times); `test/release-workflow.test.ts` pins that the margin is at least 25 minutes.
 - `test/live-tier.test.ts`: the result writer fails a stopped run with its reason; `run-bounded.sh` passes the exit code through, stops after the end marker (with a child), stops at the budget, and kills a detached leftover by its tag (skipped without `/proc`).
 - Docs: `docs/release.md` live paragraph (budget, grace, 130 minutes, logs on cancel, the run), `docs/setup.md` Develop (the two variables); `MEMORY.md`.
 - No CHANGELOG line: CI and tests only.
+
+## Review Triage Log
+
+### 2026-12-01 — Quick review (coordinator), patch round 1
+- verdicts: 6 findings — patch 6
+- findings:
+  - `[patch]` The `MEMORY.md` entry for this ticket landed in the backlog 49 commit (384edee), not in 1e2917d. Noted here; history not rewritten.
+  - `[patch]` `docs/setup.md` and `docs/release.md` said the watchdog stops every process the run left; the sweep after a command that exited by itself needs `/proc` (Linux, so CI), and macOS is a supported dev host. Changed: both docs and the script header state the condition (on macOS only what still descends from Vitest; the live harness stops what a file left in any case).
+  - `[patch]` `stop_run` walked descendants only from the command and signalled single pids, so a tagged process's untagged children and a detached Gateway's group survived. Changed: `run_pids` walks `process_tree` from the command and from every tagged pid; `signal_run` also signals the process group of each pid that leads its own (never the script's own group).
+  - `[patch]` "stopping N processes" counted a pid twice when it was both in the tree and tagged. Changed: `run_pids` deduplicates; the budget test pins "stopping 1 processes".
+  - `[patch]` AC 4 gaps. Changed: tests for exit 2 on too few arguments, a missing `--`, a budget of 0 and a grace of `5s` (the command never runs), a stopped command that exits 0 on SIGTERM being reported as 1, and a tagged leftover's untagged child being stopped.
+  - `[patch]` No pin of the job's limit against the budget. Changed: `test/release-workflow.test.ts` reads `regression.yml`: the live job's `timeout-minutes` is at least 25 above `LIVE_BUDGET_MINUTES`, `scripts/regression.sh`'s default budget equals the job's, and "Collect the failure logs" and the logs upload keep `failure() || cancelled()`. The plan notes that setup is unbounded and the margin an estimate.
 
 ## Verification
 

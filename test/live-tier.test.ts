@@ -435,6 +435,44 @@ describe("scripts/run-bounded.sh (the live tier's watchdog, backlog 48)", () => 
     expect(result.code).not.toBe(0);
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(readFileSync(join(dir, "reason"), "utf8")).toContain("still running after its budget of 2 s");
+    // The command is both the tree's root and tagged: named once.
+    expect(result.stderr).toContain("run-bounded: stopping 1 processes of the run");
+  });
+
+  it("fails a stopped command even when it exits 0 on SIGTERM", async () => {
+    const dir = tempDir();
+    const marker = join(dir, "ended");
+    const script = `trap 'exit 0' TERM; touch "${marker}"; while :; do sleep 1; done`;
+    const result = await exec(BOUNDED, ["300", "1", marker, join(dir, "reason"), "--", "sh", "-c", script], cleanEnv());
+    expect(result.code).toBe(1);
+    expect(readFileSync(join(dir, "reason"), "utf8")).toContain("did not exit within 1 s after the run ended");
+  });
+
+  it.each([
+    ["too few arguments", ["30", "5", "m", "r", "--"]],
+    ["no -- before the command", ["30", "5", "m", "r", "touch"]],
+    ["a budget that is no positive whole number", ["0", "5", "m", "r", "--", "touch"]],
+    ["a grace that is no positive whole number", ["30", "5s", "m", "r", "--", "touch"]],
+  ])("exits 2 with the usage on %s, and runs nothing", async (_name, args) => {
+    const dir = tempDir();
+    const ran = join(dir, "ran");
+    // The command, where there is one, would create `ran`.
+    const result = await exec(BOUNDED, [...args, ...(args.at(-1) === "touch" ? [ran] : [])], cleanEnv());
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("scripts/run-bounded.sh <budget-seconds>");
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it.skipIf(!existsSync("/proc"))("stops a tagged leftover's untagged children too", async () => {
+    const dir = tempDir();
+    const grandchild = join(dir, "grandchild.pid");
+    // A detached leftover (tagged: it inherited the run's environment) whose own child drops the tag.
+    const inner = `env -u OAC_BOUNDED_RUN sleep 300 & echo $! >"${grandchild}"; wait`;
+    const script = `const c = require("node:child_process").spawn("sh", ["-c", ${JSON.stringify(inner)}], { detached: true, stdio: "ignore" }); c.unref();`;
+    const result = await exec(BOUNDED, ["30", "5", join(dir, "ended"), join(dir, "reason"), "--", process.execPath, "-e", `${script} setTimeout(() => {}, 500);`], cleanEnv());
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain("run-bounded: stopping 2 processes of the run");
+    expect(alive(Number(readFileSync(grandchild, "utf8")))).toBe(false);
   });
 
   it.skipIf(!existsSync("/proc"))("stops what a command that exited left running in its own process group", async () => {

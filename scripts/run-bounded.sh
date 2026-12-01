@@ -7,14 +7,15 @@
 # when it still runs <budget-seconds> after it started, or <grace-seconds> after <end-marker-file> appeared (the run
 # ended and wrote its last file, but the process does not exit: release dry run 46632584605 hung 29 minutes there,
 # held by a mock server a failed test left running). Stopping means SIGTERM, then SIGKILL after 5 s, to the command,
-# its descendants and, where /proc exists, every process whose environment holds the tag (a Gateway in its own process
-# group, also once its parent is gone). The same sweep runs after a command that exited by itself, so nothing it left
-# runs on. When it stopped the command, it writes the reason (one line) to <reason-file> and exits non-zero; otherwise
-# it exits with the command's own code. Exit 2: usage.
+# every process whose environment holds the tag (where /proc exists: Linux, so CI; a Gateway in its own process group,
+# also once its parent is gone), the descendants of all of them, and the process group each leads. The same sweep runs
+# after a command that exited by itself; without /proc (macOS) it then finds nothing, since the command is gone, and an
+# orphaned process of the run is not stopped. When it stopped the command, it writes the reason (one line) to
+# <reason-file> and exits non-zero; otherwise it exits with the command's own code. Exit 2: usage.
 set -uo pipefail
 
 if [ $# -lt 6 ] || [ "$5" != "--" ] || ! [[ "$1" =~ ^[1-9][0-9]*$ ]] || ! [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
-  sed -n '2,13p' "${BASH_SOURCE[0]}" >&2
+  sed -n '2,14p' "${BASH_SOURCE[0]}" >&2
   exit 2
 fi
 budget="$1"
@@ -33,24 +34,51 @@ process_tree() {
   echo "$1"
 }
 
-# SIGTERM, then SIGKILL after 5 s, to `$1` and its descendants (when given) and to every process tagged with this run.
-stop_run() {
-  local pids=() env pid alive _
-  if [ -n "${1:-}" ]; then
-    # shellcheck disable=SC2207 # process IDs: digits only.
-    pids=($(process_tree "$1"))
-  fi
+# Every process of the run, once each: `$1` (when given), every process tagged with this run (where /proc exists),
+# and the descendants of both (a tagged process can start children without the tag).
+run_pids() {
+  local roots=() env pid found
+  declare -A seen=()
+  if [ -n "${1:-}" ]; then roots+=("$1"); fi
   if [ -d /proc ]; then
     for env in /proc/[0-9]*/environ; do
       if grep -qzxF "OAC_BOUNDED_RUN=$TAG" "$env" 2>/dev/null; then
         pid="${env#/proc/}"
-        pids+=("${pid%/environ}")
+        roots+=("${pid%/environ}")
       fi
     done
   fi
+  for pid in "${roots[@]}"; do
+    for found in $(process_tree "$pid"); do
+      if [ "$found" != "$$" ] && [ -z "${seen[$found]:-}" ]; then
+        seen[$found]=1
+        echo "$found"
+      fi
+    done
+  done
+}
+
+# Signal `$1` to each pid after it, and to the process group of each pid that leads its own (the live harness starts a
+# Gateway detached: its group holds what it started), never to this script's own group.
+signal_run() {
+  local signal="$1" pid pgid own
+  shift
+  own="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
+  for pid in "$@"; do
+    pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    if [ -n "$pgid" ] && [ "$pgid" = "$pid" ] && [ "$pgid" != "$own" ]; then kill "-$signal" -- "-$pid" 2>/dev/null; fi
+    kill "-$signal" "$pid" 2>/dev/null
+  done
+}
+
+# SIGTERM, then SIGKILL after 5 s, to every process of the run (`run_pids`) and the groups they lead.
+stop_run() {
+  local pids alive pid _
+  # shellcheck disable=SC2207 # process IDs: digits only.
+  pids=($(run_pids "${1:-}"))
   [ "${#pids[@]}" -gt 0 ] || return 0
   echo "run-bounded: stopping ${#pids[@]} processes of the run: ${pids[*]}" >&2
-  kill -TERM "${pids[@]}" 2>/dev/null
+  signal_run TERM "${pids[@]}"
   for _ in 1 2 3 4 5; do
     alive=0
     for pid in "${pids[@]}"; do
@@ -59,7 +87,7 @@ stop_run() {
     [ "$alive" -eq 1 ] || return 0
     sleep 1
   done
-  kill -KILL "${pids[@]}" 2>/dev/null
+  signal_run KILL "${pids[@]}"
   return 0
 }
 
