@@ -559,3 +559,18 @@ tests = [
   { file = "src/core/execute.test.ts", name = "tells the host the sum of a turn that called a tool is no context size, with or without a ceiling (issue #132)", tier = "unit", reproduces = false },
   { file = "src/core/execute.test.ts", name = "does not raise the remembered high from a tool turn, so a later plain turn below its sum is accepted (issue #132)", tier = "unit", reproduces = false },
 ]
+
+# Same run: in `agent --local` the same compaction cannot run for cursor-cli, so a tool turn whose sum passed the 200k
+# session context failed (images (a)'s control turn). Backlog 52's change removes the trigger; backlog 53 adds the test.
+[[bug]]
+issue = 133
+title = "The images (a) live test fails on its first try: its tool turn fails OpenClaw 2026.11's compaction"
+family = "summed-tool-turn-usage"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/images-compaction.live.test.ts", name = "reads a word from an image without a native file read (a)", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/tool-turn-compaction.regression.test.ts", name = "#133: a local tool turn whose summed usage passes the session's context does not fail on OpenClaw's compaction", tier = "gateway", reproduces = false },
+  { file = "src/core/usage.test.ts", name = "withholds the sum of a tool turn within the ceiling, keeping every count", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "tells the host the sum of a turn that called a tool is no context size, with or without a ceiling (issue #132)", tier = "unit", reproduces = false },
+]

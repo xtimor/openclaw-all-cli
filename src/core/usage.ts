@@ -31,7 +31,8 @@ export function contextReading(usage: NormalizedUsage): number {
  * way, with or without a ceiling (issue #132). After a CLI turn, OpenClaw compacts a session
  * whose reading passes the session's budget (`runCliTurnCompactionLifecycle`, `cli_budget`). A tool
  * turn's sum can pass that budget while each of its requests stayed far below it, and the compaction
- * then replaced the CLI's chat with a summary. A withheld turn is no reading, so the caller does not
+ * then replaced the CLI's chat with a summary, or failed the turn where it could not run (issue #133).
+ * A withheld turn is no reading, so the caller does not
  * raise `previousReading` from it: a later plain turn below that sum is accepted.
  *
  * A turn with no tool call is returned as is without a usable ceiling, or within the ceiling and not
