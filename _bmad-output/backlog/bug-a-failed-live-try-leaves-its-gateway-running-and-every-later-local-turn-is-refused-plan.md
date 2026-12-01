@@ -3,7 +3,7 @@ title: "A failed live try leaves its Gateway running, and every later agent --lo
 type: 'bugfix'
 ticket: '47'
 created: '2026-12-01'
-status: in-review
+status: done
 baseline_revision: '7855b422828bc9ca14f11c88a035eb7e1a6acdee'
 route: 'oneshot'
 route_source: 'coordinator'
@@ -70,3 +70,7 @@ Oneshot: test harness and three live files.
 - Live, real Cursor, `LIVE_TESTS="images-compaction walking-skeleton success-signal" scripts/regression.sh live --openclaw 2026.11.13 --turn-cap 60`: 7 passed, 1 failed: images-compaction (e) on all 3 tries with the host's `owner-plugin-not-activatable` (expected, see Implementation Notes); walking-skeleton (`--local`) and success-signal (Gateway, mock API) after it passed, no "Cannot admit", no "did not answer". 10 cursor-agent turns, 515 s; Vitest exited by itself, nothing left running; the key is not in the log.
 - `scripts/ci-check.sh` green (plan gate "no plan became finished", typecheck, `npm test` 79 files passed and 35 skipped, 2374 tests passed and 114 skipped, build, allowlist, pack, install smoke `status=loaded`).
 - `scripts/regression.sh gateway --openclaw 2026.11.13`: 11 files passed, 24 tests passed, 4 skipped.
+
+## Auto Run Result
+
+- 2026-12-01: built by an implementer subagent in a worktree; context-free quick review (workflow.quick_lenses) by the coordinator; every finding triaged as patch and fixed by the same implementer (see Review Triage Log); `scripts/ci-check.sh` green on the final tree (2382 passed, 114 skipped). Status done. The workflow-side behavior (timeout, cancel-time upload, bounded run) is confirmed by the next release dry run.

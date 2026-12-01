@@ -3,7 +3,7 @@ title: "On OpenClaw 2026.11 the one-shot hung-turn check never exits"
 type: 'bugfix'
 ticket: '49'
 created: '2026-12-01'
-status: in-review
+status: done
 baseline_revision: '7855b422828bc9ca14f11c88a035eb7e1a6acdee'
 route: 'oneshot'
 route_source: 'coordinator'
@@ -65,3 +65,7 @@ Oneshot: one live test.
 - `scripts/ci-check.sh` green (plan gate "no plan became finished", typecheck, `npm test` 79 files passed and 35 skipped, 2374 tests passed and 114 skipped, build, allowlist, pack, install smoke `status=loaded`).
 - `scripts/regression.sh gateway --openclaw 2026.11.13`: 11 files passed, 24 tests passed, 4 skipped.
 - After review patch round 1 (2026-12-01): `LIVE_TESTS="test/live/operations.live.test.ts -t hung.turn" scripts/regression.sh live --openclaw <v>` (fake agent, no Cursor turn): passed on 2026.11.13 (Gateway path, 41 s, watchdog line for the session found) and on 2026.10.3 (`--local` path, 29 s); Vitest exited by itself both times.
+
+## Auto Run Result
+
+- 2026-12-01: built by an implementer subagent in a worktree; context-free quick review (workflow.quick_lenses) by the coordinator; every finding triaged as patch and fixed by the same implementer (see Review Triage Log); `scripts/ci-check.sh` green on the final tree (2382 passed, 114 skipped). Status done. The workflow-side behavior (timeout, cancel-time upload, bounded run) is confirmed by the next release dry run.

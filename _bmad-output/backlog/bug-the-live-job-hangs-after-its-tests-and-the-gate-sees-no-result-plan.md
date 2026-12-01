@@ -3,7 +3,7 @@ title: "The live job hangs after its tests, and the gate sees no result"
 type: 'bugfix'
 ticket: '48'
 created: '2026-12-01'
-status: in-review
+status: done
 baseline_revision: '7855b422828bc9ca14f11c88a035eb7e1a6acdee'
 route: 'oneshot'
 route_source: 'coordinator'
@@ -74,3 +74,7 @@ Oneshot: one new script, the tier's call, the result writer, the workflow, tests
 - Offline with the old leak (backlog 47 repro): the watchdog stops the hung Vitest; covered by the unit tests (end marker plus child, budget, tagged detached leftover).
 - `scripts/ci-check.sh` green (plan gate "no plan became finished", typecheck, `npm test` 79 files passed and 35 skipped, 2374 tests passed and 114 skipped, build, allowlist, pack, install smoke `status=loaded`).
 - `scripts/regression.sh gateway --openclaw 2026.11.13`: 11 files passed, 24 tests passed, 4 skipped.
+
+## Auto Run Result
+
+- 2026-12-01: built by an implementer subagent in a worktree; context-free quick review (workflow.quick_lenses) by the coordinator; every finding triaged as patch and fixed by the same implementer (see Review Triage Log); `scripts/ci-check.sh` green on the final tree (2382 passed, 114 skipped). Status done. The workflow-side behavior (timeout, cancel-time upload, bounded run) is confirmed by the next release dry run.
