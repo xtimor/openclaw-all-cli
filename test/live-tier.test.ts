@@ -382,6 +382,72 @@ describe("scripts/regression-result.mjs --tier live (tries, turns, tokens)", () 
     await exec(process.execPath, [RESULT, ...green, "--tier", "live", "--turn-cap", "2", "--turns", turns, "--tokens", tokens], cleanEnv());
     expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ result: "failed", tokens: null, refusedTurns: 1 });
   });
+
+  it("fails a run the runner stopped, with the reason, even when every test passed (backlog 48)", async () => {
+    const dir = tempDir();
+    const out = join(dir, "result.json");
+    const tries = join(dir, "tries.json");
+    writeFileSync(tries, JSON.stringify({ tests: [{ file: "test/live/a.live.test.ts", name: "a green", state: "passed", tries: 1, seconds: 1 }], fileErrors: [] }));
+    const reason = "live tier: Vitest did not exit within 120 s after the run ended (a process a test left running?): stopped";
+    const args = ["--out", out, "--requested", "latest", "--version", "2026.11.13", "--tier-status", "0", "--exit-code", "1", "--seconds", "1"];
+    const result = await exec(process.execPath, [RESULT, ...args, "--tier", "live", "--turn-cap", "2", "--tries", tries, "--stopped", reason], cleanEnv());
+    expect(result.code).toBe(0);
+    expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ result: "failed", failed: [reason], files: [{ file: "a.live.test.ts", result: "passed" }] });
+  });
+});
+
+describe("scripts/run-bounded.sh (the live tier's watchdog, backlog 48)", () => {
+  const BOUNDED = join(ROOT, "scripts", "run-bounded.sh");
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("passes the command's own exit code through and writes no reason", async () => {
+    const dir = tempDir();
+    const result = await exec(BOUNDED, ["30", "5", join(dir, "ended"), join(dir, "reason"), "--", "sh", "-c", "exit 3"], cleanEnv());
+    expect(result.code).toBe(3);
+    expect(existsSync(join(dir, "reason"))).toBe(false);
+  });
+
+  it("stops a command that does not exit once the run ended, with everything it started", async () => {
+    const dir = tempDir();
+    const marker = join(dir, "ended");
+    const child = join(dir, "child.pid");
+    const started = Date.now();
+    // Ends its run (the marker) and then hangs, with a child of its own: neither may outlive the stop.
+    const script = `sleep 300 & echo $! >"${child}"; touch "${marker}"; wait`;
+    const result = await exec(BOUNDED, ["300", "1", marker, join(dir, "reason"), "--", "sh", "-c", script], cleanEnv());
+    expect(result.code).not.toBe(0);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(readFileSync(join(dir, "reason"), "utf8")).toContain("did not exit within 1 s after the run ended");
+    expect(alive(Number(readFileSync(child, "utf8")))).toBe(false);
+  });
+
+  it("stops a command past its budget", async () => {
+    const dir = tempDir();
+    const started = Date.now();
+    const result = await exec(BOUNDED, ["2", "60", join(dir, "ended"), join(dir, "reason"), "--", "sleep", "300"], cleanEnv());
+    expect(result.code).not.toBe(0);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(readFileSync(join(dir, "reason"), "utf8")).toContain("still running after its budget of 2 s");
+  });
+
+  it.skipIf(!existsSync("/proc"))("stops what a command that exited left running in its own process group", async () => {
+    const dir = tempDir();
+    const child = join(dir, "child.pid");
+    // Like a Gateway a test started (detached, its own process group) and never stopped: its parent is gone at once.
+    const script = `const c = require("node:child_process").spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(child)}, String(c.pid)); c.unref();`;
+    const result = await exec(BOUNDED, ["30", "5", join(dir, "ended"), join(dir, "reason"), "--", process.execPath, "-e", script], cleanEnv());
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain("run-bounded: stopping 1 processes of the run");
+    expect(alive(Number(readFileSync(child, "utf8")))).toBe(false);
+    expect(existsSync(join(dir, "reason"))).toBe(false);
+  });
 });
 
 describe("scripts/regression.sh live without a key", () => {
