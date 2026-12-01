@@ -43,6 +43,15 @@ Oneshot: one live test.
 - The test: `tryStamp = Date.now()` for marker, log and session; `openclawAtLeast2026_11() ? await newGateway() : undefined`; through a Gateway the client prints only "CLI produced no output for 9s and was terminated." and the host's `cli watchdog timeout` / `reason=timeout` lines are in the Gateway console log (`gatewayLogs`), which holds this turn only, so the timeout check reads client output plus that log. Gateway path: the pid that got the `[[hang]]` prompt (from the fake log, exactly one) must be gone within 20 s, then `gateway.stop()` and no `--oac-marker` process within 20 s. `--local` path unchanged.
 - No CHANGELOG line: tests only.
 
+## Review Triage Log
+
+### 2026-12-01 — Quick review (coordinator), patch round 1
+- verdicts: 3 findings — patch 3
+- findings:
+  - `[patch]` The Gateway path appended the whole Gateway log (start, plugin load, health), so the `time`/`timeout` checks could pass on unrelated lines. Changed: only the log written after the turn started is read (byte offset taken before `ask`), without color codes, and the Gateway path also requires the host's own watchdog line for this turn: `cli watchdog timeout: provider=cursor-cli` with `session=<this try's id>` (the 2026.11 template, `cliBackendLog.warn` in the CLI runner).
+  - `[patch]` Gateway start (up to 120 s) plus `ask`'s 280 s kill exceeded the 300 s test timeout, so a hanging client hit Vitest's timeout before the 120 s bound could report. Changed: `ask` takes a `timeoutMs`; the check passes 130 s (both paths), and the test timeout is 360 s (start, turn, waits and stop).
+  - `[patch]` Reading the fake's log threw ENOENT when the fake never started. Changed: an absent log reads as empty (blank lines dropped), so `expect(hung).toHaveLength(1)` fails with its own message.
+
 ## Verification
 
 **Commands:**
@@ -55,3 +64,4 @@ Oneshot: one live test.
 - `LIVE_TESTS="test/live/operations.live.test.ts -t hung" scripts/regression.sh live --openclaw <v>`: the hung-turn check passed on 2026.11.13 and on 2026.10.3. The filter also ran "stops a hung model listing": passed on 2026.10.3, failed on 2026.11.13 with "listed no cursor-cli model in 90 s" (the empty 2026.11.13 catalog, not this ticket; see MEMORY.md).
 - `scripts/ci-check.sh` green (plan gate "no plan became finished", typecheck, `npm test` 79 files passed and 35 skipped, 2374 tests passed and 114 skipped, build, allowlist, pack, install smoke `status=loaded`).
 - `scripts/regression.sh gateway --openclaw 2026.11.13`: 11 files passed, 24 tests passed, 4 skipped.
+- After review patch round 1 (2026-12-01): `LIVE_TESTS="test/live/operations.live.test.ts -t hung.turn" scripts/regression.sh live --openclaw <v>` (fake agent, no Cursor turn): passed on 2026.11.13 (Gateway path, 41 s, watchdog line for the session found) and on 2026.10.3 (`--local` path, 29 s); Vitest exited by itself both times.

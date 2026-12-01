@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -114,9 +114,9 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     return gateway;
   }
 
-  const ask = (gateway: TestGateway | undefined, agent: string, session: string, message: string, extra: string[] = []) =>
+  const ask = (gateway: TestGateway | undefined, agent: string, session: string, message: string, extra: string[] = [], timeoutMs = 280_000) =>
     openclawAsync(["agent", ...(gateway ? [] : ["--local"]), "--agent", agent, "--session-id", session, "--message", message, ...extra], {
-      timeoutMs: 280_000,
+      timeoutMs,
       ...(gateway ? { env: gateway.env } : {}),
     });
 
@@ -425,24 +425,36 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     // 49). Through a Gateway the follow-up turn runs as in production and its warm process is the Gateway's. 2026.10
     // has no follow-up turn: the one-shot run stays the check there.
     const gateway = openclawAtLeast2026_11() ? await newGateway() : undefined;
+    const session = `live-ops-timeout-${tryStamp}`;
+    const gatewayLog = gateway ? gatewayLogs.get(gateway)! : undefined;
+    // Only what the Gateway logs from here on is this turn's: not its start, plugin load or health lines.
+    const logFrom = gatewayLog && existsSync(gatewayLog) ? statSync(gatewayLog).size : 0;
     const started = Date.now();
-    const result = await ask(gateway, AGENTS[0]!, `live-ops-timeout-${tryStamp}`, "[[hang]] never ends", ["--timeout", "10"]);
-    // A one-shot run prints the host's log lines (`cli watchdog timeout`, `reason=timeout`) itself; through a Gateway the
-    // client gets the error alone ("CLI produced no output for 9s and was terminated.") and those lines are in the
-    // Gateway's console log, which holds this turn only.
-    const output = (result.stdout + result.stderr + (gateway ? readFileSync(gatewayLogs.get(gateway)!, "utf8") : "")).toLowerCase();
+    // Killed a little after the 120 s bound, so a client that hangs fails the bound below, not the test's timeout.
+    const result = await ask(gateway, AGENTS[0]!, session, "[[hang]] never ends", ["--timeout", "10"], 130_000);
     expect(Date.now() - started).toBeLessThan(120_000);
+    // A one-shot run prints the host's log lines itself; through a Gateway the client gets the error alone ("CLI produced
+    // no output for 9s and was terminated.") and the host's lines are in the Gateway's console log, read from `logFrom`
+    // and without its color codes.
+    const turnLog = gatewayLog && existsSync(gatewayLog) ? readFileSync(gatewayLog).subarray(logFrom).toString("utf8").replace(/\x1b\[[0-9;]*m/g, "") : "";
+    const output = (result.stdout + result.stderr + turnLog).toLowerCase();
     expect(result.status === 0 && !/time/.test(output)).toBe(false);
     expect(output).toMatch(/time(d)? ?out/);
+    if (gateway) {
+      // The host's watchdog line for this very turn (2026.11: `cli watchdog timeout: provider=... session=<id> ...`).
+      const watchdog = turnLog.split("\n").find((line) => line.includes("cli watchdog timeout: provider=cursor-cli") && line.includes(`session=${session}`));
+      expect(watchdog, `no watchdog line for session ${session} in the Gateway log after the turn started`).toBeDefined();
+    }
     if (!gateway) {
       expect(await waitFor(() => processesWith(`--oac-marker=${marker}`).length === 0, 20_000)).toBe(true);
       return;
     }
     // The hung turn's process (the one that got the prompt) is gone at once; the follow-up turn's warm process goes
     // with the Gateway, and then no process of the fake is left.
-    const hung = readFileSync(log, "utf8")
+    const hung = (existsSync(log) ? readFileSync(log, "utf8") : "")
       .trim()
       .split("\n")
+      .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as { pid?: number; method?: string; params?: unknown })
       .filter((entry) => entry.method === "session/prompt" && JSON.stringify(entry.params).includes("[[hang]]"))
       .map((entry) => entry.pid!);
@@ -450,5 +462,6 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     expect(await waitFor(async () => await allGone(hung), 20_000)).toBe(true);
     await gateway.stop();
     expect(await waitFor(() => processesWith(`--oac-marker=${marker}`).length === 0, 20_000)).toBe(true);
-  }, 300_000);
+    // Gateway start (120 s at most), the bounded turn (130 s), the waits and the stop: all within this test's timeout.
+  }, 360_000);
 });
