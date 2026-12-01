@@ -574,3 +574,19 @@ tests = [
   { file = "src/core/usage.test.ts", name = "withholds the sum of a tool turn within the ceiling, keeping every count", tier = "unit", reproduces = false },
   { file = "src/core/execute.test.ts", name = "tells the host the sum of a turn that called a tool is no context size, with or without a ceiling (issue #132)", tier = "unit", reproduces = false },
 ]
+
+# Same run: P7's two-turn real-host test passed only on a retry. The CI log has no error for its first try (Vitest
+# prints none for a try a retry fixed), and the flake never reproduced here (12 of 12 first tries). Its cause is not
+# known, so no plugin change is claimed to fix it: the change is diagnostic. The tries reporter now keeps a retried
+# test's first error, and the live result's `neededRetries` shows it on the next flake (backlog 54).
+[[bug]]
+issue = 134
+title = "The real-host P7 live test passes only on a retry"
+family = "p7-real-host-flake"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/mcp-proxy.live.test.ts", name = "answers from an OpenClaw tool call in two turns of one session", tier = "live", reproduces = false },
+  { file = "test/live-tier.test.ts", name = "records a describe whose beforeAll failed as a file error, a skip's reason, a retried test's first error, and no key in any message", tier = "unit", reproduces = false },
+]
+no_test_reason = "the first-try failure did not reproduce (P7 passed 12 of 12 first tries before and after backlog 52); the tries reporter now records the next one's error"

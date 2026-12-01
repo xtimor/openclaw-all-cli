@@ -334,6 +334,8 @@ describe("scripts/regression-result.mjs --tier live (tries, turns, tokens)", () 
           { file: "test/live/a.live.test.ts", name: "group > a red", state: "failed", tries: 3, seconds: 30, message: "expected 1 to be 2" },
           { file: "test/live/a.live.test.ts", name: "group > a flaky", state: "passed", tries: 2, seconds: 20.5 },
           { file: "test/live/b.live.test.ts", name: "b green", state: "passed", tries: 1, seconds: 10 },
+          // A retried test with its first try's error (issue #134), here quoting the key.
+          { file: "test/live/b.live.test.ts", name: "b flaky", state: "passed", tries: 2, seconds: 0, firstTry: `turn failed: ${KEY}` },
           { file: "test/live/b.live.test.ts", name: "b later", state: "skipped", tries: 0, seconds: 0 },
           // A file whose tests all skipped is skipped, not passed; its reason is listed.
           { file: "test/live/d.live.test.ts", name: "d needs the catalog", state: "skipped", tries: 0, seconds: 0, note: "no cursor-cli model here" },
@@ -367,13 +369,13 @@ describe("scripts/regression-result.mjs --tier live (tries, turns, tokens)", () 
     ]);
     expect(json.files).toEqual([
       { file: "a.live.test.ts", result: "failed", tests: 2, tries: 3, seconds: 50.5 },
-      { file: "b.live.test.ts", result: "passed", tests: 2, tries: 1, seconds: 10 },
+      { file: "b.live.test.ts", result: "passed", tests: 3, tries: 2, seconds: 10 },
       { file: "d.live.test.ts", result: "skipped", tests: 1, tries: 0, seconds: 0 },
       { file: "e.live.test.ts", result: "failed", tests: 1, tries: 3, seconds: 1 },
       { file: "f.live.test.ts", result: "failed", tests: 0, tries: 0, seconds: 0 },
     ]);
     expect(json.skipped).toEqual(["b.live.test.ts > b later", "d.live.test.ts > d needs the catalog: no cursor-cli model here"]);
-    expect(json.neededRetries).toEqual(["a.live.test.ts > group > a flaky (tries 2)"]);
+    expect(json.neededRetries).toEqual(["a.live.test.ts > group > a flaky (tries 2)", "b.live.test.ts > b flaky (tries 2): turn failed: <CURSOR_API_KEY>"]);
     expect(json.tokens.total).toBe(10);
 
     // An unknown total stays null, never 0; refused turns fail a run whose tests all passed.
@@ -554,9 +556,9 @@ describe("scripts/scrub-key.mjs (no key in the live tier's artifacts)", () => {
 });
 
 describe("test/live/tries-reporter.ts (what each live test did)", () => {
-  // A real Vitest run of three small files, with the reporter, in a folder of its own under the repository (so the
+  // A real Vitest run of four small files, with the reporter, in a folder of its own under the repository (so the
   // files resolve `vitest` from its node_modules); `.regression/` is gitignored and outside the unit tests' include.
-  it("records a describe whose beforeAll failed as a file error, a skip's reason, and no key in any message", async () => {
+  it("records a describe whose beforeAll failed as a file error, a skip's reason, a retried test's first error, and no key in any message", async () => {
     const dir = join(ROOT, ".regression", `tries-probe-${process.pid}-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
     dirs.push(dir);
@@ -566,6 +568,22 @@ describe("test/live/tries-reporter.ts (what each live test did)", () => {
       'import { it } from "vitest";\nit("noted", (ctx) => { ctx.skip("no catalog here"); });\nit.skip("plain", () => {});\nit("passes", () => {});\n',
     );
     writeFileSync(join(dir, "leak.test.ts"), 'import { it } from "vitest";\nit("leaks", () => { throw new Error(`answer ${process.env.CURSOR_API_KEY} end`); });\n');
+    // Each passes on its second try: the row keeps the first try's error (issue #134), with the key replaced, and never
+    // loses it: a blank first line gives the first non-empty one, an empty message the error's name, nothing usable
+    // "(no message)".
+    writeFileSync(
+      join(dir, "flaky.test.ts"),
+      [
+        'import { it } from "vitest";',
+        "const tries: Record<string, number> = {};",
+        "const second = (name: string) => (tries[name] = (tries[name] ?? 0) + 1) > 1;",
+        'it("flaky", { retry: 2 }, () => { if (!second("flaky")) throw new Error(`first ${process.env.CURSOR_API_KEY} try`); });',
+        'it("flaky blank", { retry: 2 }, () => { if (!second("blank")) throw new Error("\\n  \\nsecond line"); });',
+        'it("flaky named", { retry: 2 }, () => { if (!second("named")) { const error = new Error(""); error.name = "EmptyError"; throw error; } });',
+        'it("flaky bare", { retry: 2 }, () => { if (!second("bare")) throw { message: "", name: "" }; });',
+        "",
+      ].join("\n"),
+    );
     const out = join(dir, "tries.json");
     const key = "key_probe.0123+/=xyz";
     const vitest = join(ROOT, "node_modules", "vitest", "vitest.mjs");
@@ -585,6 +603,11 @@ describe("test/live/tries-reporter.ts (what each live test did)", () => {
     expect(byName.noted).toMatchObject({ state: "skipped", note: "no catalog here", tries: 0 });
     expect(byName.plain).toMatchObject({ state: "skipped", tries: 0 });
     expect(byName.passes).toMatchObject({ state: "passed", tries: 1 });
+    expect(byName.passes).not.toHaveProperty("firstTry");
+    expect(byName.flaky).toMatchObject({ state: "passed", tries: 2, firstTry: "first <CURSOR_API_KEY> try" });
+    expect(byName["flaky blank"]).toMatchObject({ state: "passed", tries: 2, firstTry: "second line" });
+    expect(byName["flaky named"]).toMatchObject({ state: "passed", tries: 2, firstTry: "EmptyError" });
+    expect(byName["flaky bare"]).toMatchObject({ state: "passed", tries: 2, firstTry: "(no message)" });
     expect(byName.leaks).toMatchObject({ state: "failed", message: "answer <CURSOR_API_KEY> end" });
     expect(readFileSync(out, "utf8")).not.toContain(key);
   }, 150_000);
