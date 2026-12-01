@@ -31,7 +31,7 @@ import { classifyCursorReplyError } from "./errors.ts";
 import { describeCursorToolCall } from "./tool-display.ts";
 import { createCursorQuotaReader } from "./quota.ts";
 import { createCursorUsageReader, USAGE_URL_ENV } from "./usage.ts";
-import { cursorKeyCheckCache } from "./auth-probe-cache.ts";
+import { cursorKeyCheckCache, type KeyCheckVerdict } from "./auth-probe-cache.ts";
 
 const PROBE_TIMEOUT_MS = 5_000;
 
@@ -105,17 +105,19 @@ export function parseStatusOutput(output: string): AuthStatus {
  * A present `CURSOR_API_KEY` is not a login by itself (issue #98): it is validated with `checkKey`
  * (a real `cursor-agent about`), cached briefly (`auth-probe-cache.ts`) so the ongoing auth probe
  * does not pay that cost on every call. A key the CLI confirms refuses is `missing` (not a working
- * credential); one it cannot confirm either way is `unreadable`, same as an unclear `status`.
+ * credential); one it answers about without confirming is `unreadable`, same as an unclear `status`;
+ * a check or `status` that did not finish in time is `unanswered` (nothing is known either way).
  */
 async function probeAuth(params: AuthProbeParams): Promise<AuthStatus> {
   const key = params.env.CURSOR_API_KEY?.trim();
   if (key) {
     let verdict = cursorKeyCheckCache.get(params.command, key);
     if (verdict === undefined) {
-      verdict = await checkKey({ command: params.command, env: params.env, ...(params.signal ? { signal: params.signal } : {}) });
+      verdict = await checkKeyVerdict({ command: params.command, env: params.env, ...(params.signal ? { signal: params.signal } : {}) });
       cursorKeyCheckCache.set(params.command, key, verdict);
     }
     if (verdict === "valid") return "available";
+    if (verdict === "unanswered") return "unanswered";
     return verdict === "invalid" ? "missing" : "unreadable";
   }
   const result = await runCommand(params.command, ["status"], {
@@ -124,7 +126,7 @@ async function probeAuth(params: AuthProbeParams): Promise<AuthStatus> {
     ...(params.signal ? { signal: params.signal } : {}),
   });
   if (result.kind === "spawn-error") return "missing";
-  if (result.kind === "timeout") return "unreadable";
+  if (result.kind === "timeout") return "unanswered";
   if (result.code !== 0) return "missing";
   return parseStatusOutput(`${result.stdout}\n${result.stderr}`);
 }
@@ -153,16 +155,27 @@ export function parseAboutOutput(output: string): "valid" | "invalid" | "unknown
  * or passed on. (macOS keeps the login in the Keychain, which a throwaway home does not hide.)
  */
 async function checkKey(params: CheckKeyParams): Promise<"valid" | "invalid" | "unknown"> {
+  const verdict = await checkKeyVerdict(params);
+  return verdict === "unanswered" ? "unknown" : verdict;
+}
+
+/**
+ * `checkKey` for the login probe: the same check, but an `about` that did not exit in time (a hung network, the 30 s
+ * timeout) is `unanswered`, not `unknown`, so the catalog can tell "no answer" from "an answer that is no login". An
+ * `about` that exits without a recognized line stays `unknown`: cursor-agent 2026.11.11 answers a refused key that way.
+ */
+async function checkKeyVerdict(params: CheckKeyParams): Promise<KeyCheckVerdict> {
   const home = await mkdtemp(join(tmpdir(), "oac-key-check-"));
   try {
     const env = { ...params.env, ...throwawayHomeEnv(home) };
-    let verdict: "valid" | "invalid" | "unknown" = "unknown";
+    let verdict: KeyCheckVerdict = "unknown";
     for (let run = 0; run < 2 && verdict === "unknown"; run += 1) {
       const result = await runCommand(params.command, ["about"], {
         env,
         timeoutMs: KEY_CHECK_TIMEOUT_MS,
         ...(params.signal ? { signal: params.signal } : {}),
       });
+      if (result.kind === "timeout") return "unanswered";
       if (result.kind !== "exit") return "unknown";
       verdict = parseAboutOutput(`${result.stdout}\n${result.stderr}`);
     }

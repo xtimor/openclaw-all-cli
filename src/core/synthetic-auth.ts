@@ -1,6 +1,6 @@
 import { isPluginSupplied, readStoredKey, resolveCliKey, type ReadStoredKey } from "./auth-store.ts";
 import { nativeAuthMarkerFor, backendIdFor } from "./backend.ts";
-import type { CatalogRow, ModelCatalog } from "./catalog.ts";
+import { defaultCatalogRow, type CatalogRow, type ModelCatalog } from "./catalog.ts";
 import { readBackendConfig } from "./config.ts";
 import { withoutKeys } from "./env.ts";
 import { homeDirFor } from "./home.ts";
@@ -90,11 +90,13 @@ export function createSyntheticAuthProvider(adapter: CliAdapter, catalog?: Model
     ...(catalog && flags.models
       ? {
           /**
-           * The account's models, listed by the CLI itself. Without a working login (none, a refused
-           * key, a degraded status) the CLI cannot list anything, and the provider offers no model at
-           * all: OpenClaw 2026.10.34 lists a catalog row it has no auth for when it is the configured
-           * model, and counts it on the provider card ("0 of 1 models available"), so a placeholder
-           * row would read as a model the account has (issues #116, #117, #119; 2026.10.3 hid it).
+           * The account's models, listed by the CLI itself. When the CLI answers that there is no
+           * working login (none, a refused key, a degraded status, no CLI to ask) the provider offers no
+           * model at all: hosts with the configured-model visibility rule (in the code of OpenClaw
+           * 2026.10.10, 2026.10.34 and 2026.11.13; not 2026.10.3) list a catalog row they have no auth for when it is the configured model,
+           * and count it on the provider card ("0 of 1 models available"), so a placeholder row would
+           * read as a model the account has (issues #116, #117, #119). When the CLI gave no answer in
+           * time, the default model stays offered, as before.
            */
           catalog: {
             order: "late" as const,
@@ -113,7 +115,9 @@ export function createSyntheticAuthProvider(adapter: CliAdapter, catalog?: Model
               context.signal?.throwIfAborted();
               // Images are offered only when the manifest decided the adapter handles them (P13).
               const input: Array<"text" | "image"> = flags.images ? ["text", "image"] : ["text"];
-              // Logged out: no row. A failed listing with a working login still offers the default model (`catalog.list`).
+              // A working login: the account's models (a failed listing falls back to the default model, `catalog.list`).
+              // The CLI answered with no login (`missing`, `unreadable`): no row. The CLI gave no answer in time
+              // (`unanswered`): nothing is known, so the default model stays, as before.
               const rows =
                 status === "available"
                   ? await catalog.list({
@@ -123,7 +127,9 @@ export function createSyntheticAuthProvider(adapter: CliAdapter, catalog?: Model
                       ...(home ? { lockDir: home } : {}),
                       ...(isolate ? { isolateKey: true } : {}),
                     })
-                  : [];
+                  : status === "unanswered"
+                    ? [defaultCatalogRow(adapter)]
+                    : [];
               return {
                 provider: { baseUrl: CLI_BASE_URL, api: CLI_PLACEHOLDER_API, models: rows.map((row) => toModelDefinition(row, input)) },
               };

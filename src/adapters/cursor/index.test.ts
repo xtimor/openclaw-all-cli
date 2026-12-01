@@ -53,6 +53,19 @@ describe("cursor adapter", () => {
     ).resolves.toBe("missing");
   });
 
+  it("says unanswered, not unreadable, when `status` or the key check gives no answer in time (backlog 45 review)", async () => {
+    // An aborted run ends like a timeout (`runCommand` resolves `timeout`): the probe knows nothing either way.
+    const stopped = AbortSignal.abort();
+    await expect(cursorAdapter.probeAuth({ command: FAKE_CURSOR_AGENT, env: fakeEnv(), signal: stopped })).resolves.toBe("unanswered");
+    const key = `unanswered-${Date.now()}-${Math.random()}`;
+    await expect(cursorAdapter.probeAuth({ command: FAKE_CURSOR_AGENT, env: fakeEnv({ CURSOR_API_KEY: key }), signal: stopped })).resolves.toBe("unanswered");
+    // The API key method's check keeps its three answers: no answer is `unknown` there.
+    await expect(cursorAdapter.checkKey!({ command: FAKE_CURSOR_AGENT, env: fakeEnv({ CURSOR_API_KEY: key }), signal: stopped })).resolves.toBe("unknown");
+    // The unanswered verdict is cached like `unknown` (30 s), so a recovered CLI is asked again as soon as before.
+    expect(cursorKeyCheckCache.get(FAKE_CURSOR_AGENT, key)).toBe("unanswered");
+    cursorKeyCheckCache.invalidate();
+  });
+
   it("does not accept CURSOR_API_KEY as a login without confirming it works (issue #98)", async () => {
     // A key is validated with `checkKey`, not trusted on presence alone; a CLI that cannot even
     // run to check it is unreadable, not available.

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
-export type KeyCheckVerdict = "valid" | "invalid" | "unknown";
+/** `checkKey`'s verdicts, plus `unanswered`: `about` did not exit in time (cached and served like `unknown`). */
+export type KeyCheckVerdict = "valid" | "invalid" | "unknown" | "unanswered";
 
 export type CursorKeyCheckCacheOptions = {
   /** How long a `valid` or `invalid` verdict is served without re-checking `checkKey`. */
@@ -49,7 +50,7 @@ export function createCursorKeyCheckCache(options: CursorKeyCheckCacheOptions = 
     },
     set(command: string, key: string, verdict: KeyCheckVerdict): void {
       const signature = signatureOf(command, key);
-      entries.set(signature, { verdict, expiresAt: now() + (verdict === "unknown" ? unknownTtlMs : ttlMs) });
+      entries.set(signature, { verdict, expiresAt: now() + (verdict === "unknown" || verdict === "unanswered" ? unknownTtlMs : ttlMs) });
     },
     invalidate(): void {
       entries.clear();

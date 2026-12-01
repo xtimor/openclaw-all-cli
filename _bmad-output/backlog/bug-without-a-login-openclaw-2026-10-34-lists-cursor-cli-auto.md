@@ -21,13 +21,13 @@ Release dry run 46260369274 found three #98 scenarios red only on OpenClaw 2026.
 ## Acceptance Criteria
 
 1. **No row without a login**
-   **Given** no working Cursor login (none, a refused key, a degraded `status`)
+   **Given** `cursor-agent` answers that there is no working login (none, a refused key, a degraded `status`, no CLI to ask)
    **When** the provider's catalog runs
-   **Then** it returns the provider with no model, and starts no listing; a failed listing with a working login still offers `cursor-cli/auto`
+   **Then** it returns the provider with no model, and starts no listing; a login probe with no answer in time, and a failed listing with a working login, still offer `cursor-cli/auto`
 2. **The scenarios pass on 2026.10.34**
    **Given** the Gateway tier and the Control UI tier on OpenClaw 2026.10.34
    **When** they run
-   **Then** the three #98 scenarios are green, unchanged, and they stay green on 2026.10.3 and on latest
+   **Then** the three #98 scenarios are green, unchanged; they stay green on 2026.10.3, and on 2026.11.x offline they skip as before (no provider catalog runs offline there, `catalogRuns` false)
 3. **Recorded**
    **Given** the regression ledger, the user docs, the changelog and `MEMORY.md`
    **When** a reader looks up what a logged-out `cursor-cli` lists

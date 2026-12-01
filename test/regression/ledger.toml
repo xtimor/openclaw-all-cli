@@ -386,9 +386,10 @@ tests = [
 ]
 
 # Release dry run 46260369274, red only on OpenClaw 2026.10.34 (extended-stable). With no working login the plugin's
-# catalog offered `cursor-cli/auto` as an unavailable placeholder; 2026.10.3 hid it, 2026.10.34 lists a catalog row it
-# has no auth for when it is the configured model, and counts it on the provider card. The catalog now offers no row
-# without a login (backlog 45). The same bug as #98, come back on a new host.
+# catalog offered `cursor-cli/auto` as an unavailable placeholder; 2026.10.3 hid it, newer hosts (the rule is in the code
+# of 2026.10.10, 2026.10.34 and 2026.11.13) list a catalog row they have no auth for when it is the configured model, and
+# count it on the provider card. The catalog now offers no row when the CLI answers with no login; a probe with no answer
+# in time keeps Auto (backlog 45). The same bug as #98, come back on a new host.
 [[bug]]
 issue = 116
 title = "A CURSOR_API_KEY cursor-agent refuses still lists cursor-cli/auto in the Gateway's models.list on OpenClaw 2026.10.34"

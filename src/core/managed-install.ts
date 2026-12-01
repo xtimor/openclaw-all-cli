@@ -5,7 +5,7 @@ import { lstat, mkdir, mkdtemp, readdir, rename, rm, statfs, writeFile } from "n
 import { dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { ManagedInstallSpec, ManagedPackage, ManagedPlatform } from "./ports.ts";
+import type { AuthStatus, ManagedInstallSpec, ManagedPackage, ManagedPlatform } from "./ports.ts";
 import { extractTarGz, TarError } from "./tar.ts";
 
 /**
@@ -446,7 +446,7 @@ export type SweepParams = {
   /** Whether a key exists anywhere: every agent's auth store, the plugin config, the environment. */
   hasKey: () => Promise<KeyPresence>;
   /** The CLI's own login, probed without any key. */
-  login: () => Promise<"available" | "missing" | "unreadable">;
+  login: () => Promise<AuthStatus>;
   /** The backend's live pool in this module instance, if any. */
   pool?: { readonly turns: number; readonly queued: number; closeIdle(): number } | undefined;
   /** Unsets the backend's `command` in OpenClaw's current config when it points into `root`; true when it did. */

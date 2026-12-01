@@ -315,7 +315,7 @@ export function createAuthMethods(adapter: CliAdapter, pluginId: string, deps: A
         let problem: string | undefined;
         if (status === "missing") {
           problem = `${adapter.displayName} is not logged in. Run \`${loginCommand}\` on the machine that runs OpenClaw, then connect again.`;
-        } else if (status === "unreadable") {
+        } else if (status === "unreadable" || status === "unanswered") {
           problem = `Could not tell whether ${adapter.displayName} is logged in (\`${command}\` gave no clear answer). Check its login on the machine that runs OpenClaw, or run \`${loginCommand}\` there.`;
         }
         if (problem) {

@@ -26,6 +26,17 @@ describe("createCursorKeyCheckCache (issue #98)", () => {
     expect(cache.get("cursor-agent", "key-1")).toBeUndefined();
   });
 
+  it("serves an unanswered verdict (no answer in time) no longer than an unknown one (backlog 45 review)", () => {
+    // A hung network that recovers is asked again as soon as before the unanswered verdict existed.
+    let time = 0;
+    const cache = createCursorKeyCheckCache({ ttlMs: 1_000, unknownTtlMs: 100, now: () => time });
+    cache.set("cursor-agent", "key-1", "unanswered");
+    time = 99;
+    expect(cache.get("cursor-agent", "key-1")).toBe("unanswered");
+    time = 100;
+    expect(cache.get("cursor-agent", "key-1")).toBeUndefined();
+  });
+
   it("keeps a different command or key out of the cache", () => {
     const cache = createCursorKeyCheckCache();
     cache.set("cursor-agent", "key-1", "valid");

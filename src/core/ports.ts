@@ -344,7 +344,12 @@ export interface CliSession {
 /** Environment variables an adapter adds so its CLI keeps its state in the per-agent home. */
 export type HomeEnv = Readonly<Record<string, string>>;
 
-export type AuthStatus = "available" | "missing" | "unreadable";
+/**
+ * What a login probe found. `available`: a working login. `missing`: none (logged out, a refused key, no CLI to ask).
+ * `unreadable`: the CLI answered, but not with a login it could confirm (a degraded `status`, an unclear key check).
+ * `unanswered`: the CLI gave no answer in time (it timed out or did not exit), so nothing is known either way.
+ */
+export type AuthStatus = "available" | "missing" | "unreadable" | "unanswered";
 
 export type AuthProbeParams = {
   command: string;
