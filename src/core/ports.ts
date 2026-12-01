@@ -19,7 +19,8 @@ export type NormalizedUsage = {
   total?: number;
   /**
    * Set by the core when the counts cannot be the turn's context size (they exceed the session's
-   * `contextCeiling`): the host then keeps no context reading from this turn. Adapters leave it unset.
+   * `contextCeiling`, or the turn called a tool and so summed several requests): the host then keeps no context
+   * reading from this turn. Adapters leave it unset.
    */
   contextUnknown?: true;
 };

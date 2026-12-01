@@ -540,3 +540,22 @@ fixed = true
 tests = [
   { file = "test/live/streaming.live.test.ts", name = "delivers deltas over time before the result, and shows each tool call once", tier = "live", reproduces = true },
 ]
+
+# Release dry run 46723236936 (round 4, OpenClaw 2026.11.13): Cursor reports a turn's usage as one sum over its model
+# requests, and a tool turn makes several. The plugin passed that sum on as the context size, so OpenClaw 2026.11's
+# post-turn `cli_budget` compaction ran for a chat far below its window. Since PR #131 the Gateway knows
+# `cursor-cli/auto`, so the compaction succeeded and dropped the Cursor chat. A turn that called a tool now gives the
+# host no context reading (backlog 52).
+[[bug]]
+issue = 132
+title = "After a tool turn, a tool list change on OpenClaw 2026.11 gives the new Cursor chat no history prompt (live b2)"
+family = "summed-tool-turn-usage"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(b2) with a profile on OpenClaw 2026.11, a tool list change starts a Cursor chat that holds the host's history prompt", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/history-prompt.regression.test.ts", name = "#132: after a tool turn with a summed usage, a tool list change on OpenClaw 2026.11 starts a new chat that gets the host's history prompt", tier = "gateway", reproduces = false },
+  { file = "src/core/usage.test.ts", name = "withholds the sum of a tool turn within the ceiling, keeping every count", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "tells the host the sum of a turn that called a tool is no context size, with or without a ceiling (issue #132)", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "does not raise the remembered high from a tool turn, so a later plain turn below its sum is accepted (issue #132)", tier = "unit", reproduces = false },
+]

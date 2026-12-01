@@ -24,15 +24,27 @@ export function contextReading(usage: NormalizedUsage): number {
  * already accepted for this session — is given and this turn's own `contextReading` is lower: a
  * turn with fewer round trips than the one before it can still be a correct sum, just not a context
  * size that ever decreases, so it is withheld rather than read as a drop. Input, output, and cache
- * counts always stay as reported. Without a ceiling, or within it and not below `previousReading`,
- * the usage is returned as is.
+ * counts always stay as reported.
+ *
+ * A turn that called a tool (`toolCalls` above 0) made at least two model requests: one asked for
+ * the call and a later one read its result. Its counts are such a sum, so they are withheld the same
+ * way, with or without a ceiling (issue #132). After a CLI turn, OpenClaw compacts a session
+ * whose reading passes the session's budget (`runCliTurnCompactionLifecycle`, `cli_budget`). A tool
+ * turn's sum can pass that budget while each of its requests stayed far below it, and the compaction
+ * then replaced the CLI's chat with a summary. A withheld turn is no reading, so the caller does not
+ * raise `previousReading` from it: a later plain turn below that sum is accepted.
+ *
+ * A turn with no tool call is returned as is without a usable ceiling, or within the ceiling and not
+ * below `previousReading`.
  */
-export function boundTurnUsage(usage: NormalizedUsage, ceiling: number | undefined, previousReading?: number): NormalizedUsage {
-  if (ceiling === undefined || !Number.isFinite(ceiling) || ceiling <= 0) return usage;
+export function boundTurnUsage(usage: NormalizedUsage, ceiling: number | undefined, previousReading?: number, toolCalls = 0): NormalizedUsage {
+  const summed = toolCalls > 0;
+  const bounded = ceiling !== undefined && Number.isFinite(ceiling) && ceiling > 0;
+  if (!summed && !bounded) return usage;
   const reading = Math.max(contextReading(usage) + count(usage.output), count(usage.total));
   const ownReading = contextReading(usage);
   const fellBelowAcceptedHigh = previousReading !== undefined && ownReading > 0 && ownReading < previousReading;
-  if (reading <= ceiling && !fellBelowAcceptedHigh) return usage;
+  if (!summed && reading <= (ceiling as number) && !fellBelowAcceptedHigh) return usage;
   const { total: _dropped, ...counts } = usage;
   return { ...counts, contextUnknown: true };
 }

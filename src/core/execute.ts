@@ -499,8 +499,11 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     ctx.abortSignal?.throwIfAborted();
     // The session sends the prompt when the loop below takes its first event.
     timings.markPromptSent();
+    // Each tool call adds a model request to the turn's usage sum (issue #132).
+    let toolCalls = 0;
     for await (const event of active.session.prompt(promptText, host?.images)) {
       timings.markEvent(event.kind);
+      if (event.kind === "toolStart") toolCalls += 1;
       if (event.kind === "usage") {
         summary.usage = event.usage;
         continue;
@@ -528,9 +531,10 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
         );
       }
       // Either source sums the turn's requests; a sum no request could hold is not a context size
-      // (issue #40), and neither is a sum lower than one already shown for this process (issue #97).
+      // (issue #40), neither is a sum lower than one already shown for this process (issue #97), and neither is the
+      // sum of a turn that called a tool (issue #132).
       if (event.kind === "result" && summary.usage) {
-        const bounded = boundTurnUsage(summary.usage, active.session.contextCeiling, active.highestAcceptedContextReading);
+        const bounded = boundTurnUsage(summary.usage, active.session.contextCeiling, active.highestAcceptedContextReading, toolCalls);
         if (!bounded.contextUnknown) active.highestAcceptedContextReading = contextReading(bounded);
         summary.usage = bounded;
       }
