@@ -515,3 +515,28 @@ tests = [
   { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog", tier = "gateway", reproduces = false },
   { file = "test/backend.test.ts", name = "gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", tier = "unit", reproduces = false },
 ]
+
+# Release dry run 46680316375: P7 and P3 passed only on a retry. Their turns ran with no `exec` and no mutating OpenClaw
+# tool, so cursor-agent ran in its read-only (ask) mode, where the model may decline an MCP tool it cannot prove
+# read-only (seen in its thinking, 2 of 3 first tries on cursor-agent 2026.11.11). The tests now give the turn the shape
+# of a default OpenClaw run (the host's `exec` offered, acting mode): their subject is the proxy and the stream, not the
+# mode rule (backlog 51).
+[[bug]]
+issue = 129
+title = "The P7 MCP proxy live test fails on its first try: the model declines the stub tool in read-only mode"
+family = "ask-mode-mcp-tools"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/mcp-proxy.live.test.ts", name = "reaches the opening target with the opening headers on every turn, and rejects calls between turns", tier = "live", reproduces = true },
+]
+
+[[bug]]
+issue = 130
+title = "The P3 streaming live test fails on its first try: the model declines the stub tool in read-only mode"
+family = "ask-mode-mcp-tools"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/streaming.live.test.ts", name = "delivers deltas over time before the result, and shows each tool call once", tier = "live", reproduces = true },
+]

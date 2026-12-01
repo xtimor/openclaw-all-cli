@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { cursorAdapter } from "../../src/adapters/cursor/index.ts";
 import { homeDirFor } from "../../src/core/home.ts";
-import { createExecute } from "../../src/core/execute.ts";
+import { HOST_SHELL_ARG, createExecute } from "../../src/core/execute.ts";
 import type { NormalizedEvent } from "../../src/core/ports.ts";
 import type { ExecuteContext } from "../../src/core/sdk-types.ts";
 import { STUB_TOOL, startStubMcpHost } from "../fixtures/stub-mcp-host.ts";
@@ -27,10 +27,12 @@ describeLive("text, thinking, and tool progress stream as deltas (P3)", () => {
       const home = { dir: homeDir, env: await cursorAdapter.prepareHome(homeDir) };
       const execute = createExecute(cursorAdapter, { home, warn: (message) => console.warn(message) });
       const live = makeLiveSession();
-      const host = await startStubMcpHost();
+      // Like a default OpenClaw run, the host serves its own `exec` (the marker and the tool in the list), so the CLI runs in
+      // its acting mode. In its read-only mode the model may decline any MCP tool it cannot prove read-only (issue #130).
+      const host = await startStubMcpHost({ execTool: true });
       const ctx: ExecuteContext = {
         command: process.env.CURSOR_AGENT_BIN ?? cursorAdapter.command,
-        args: [...cursorAdapter.launchArgs, ...hostMcpArgs(writeSettingsFile(root, "settings", host.url, "host-token", "capture"))],
+        args: [...cursorAdapter.launchArgs, ...hostMcpArgs(writeSettingsFile(root, "settings", host.url, "host-token", "capture")), HOST_SHELL_ARG],
         cwd: workspace,
         env: liveHostEnv(),
         prompt:
