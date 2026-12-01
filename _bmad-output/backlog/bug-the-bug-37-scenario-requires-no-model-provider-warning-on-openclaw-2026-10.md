@@ -27,13 +27,13 @@ Release dry run 46260369274 found the bug 37 scenario (`test/regression/gateway/
 2. **Below it, the opposite, precisely**
    **Given** a host below `OWN_MODEL_PROVIDER_FROM`
    **When** the scenario runs
-   **Then** the host's own model picker predicate shows `cursor-cli` with the backend built for that version; where the host's code has the check, `plugins inspect --runtime` reports the warning, for `cursor-cli` only; where it has none (2026.10.3), nothing warns
+   **Then** where the host's code has the check, `plugins inspect --runtime` reports the warning, for `cursor-cli` only; where it has none (2026.10.3), nothing warns
 3. **Every version**
    **Given** any host
    **When** the scenario runs
-   **Then** a chat's second turn stays in its chat, as before
+   **Then** the host's own model picker predicate shows `cursor-cli` with the backend the installed (packed) plugin registers for that host, and a chat's second turn stays in its chat, as before
 4. **Recorded**
-   **Given** the ledger, CHANGELOG and `MEMORY.md`
+   **Given** the ledger, `MEMORY.md` and this ticket's plan (test-only, so no CHANGELOG line)
    **When** a reader looks up the warning on 2026.10.x
    **Then** they find the owner decision and #118
 

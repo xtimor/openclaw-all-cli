@@ -379,7 +379,7 @@ family = "backend-registration"
 tier = "gateway"
 fixed = true
 tests = [
-  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning; below it the warning stays and cursor-cli stays in the model picker (#118); a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: the installed plugin's backend keeps cursor-cli in the model picker; from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning, below it the warning stays (#118); a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
   { file = "test/backend.test.ts", name = "names its own provider as the canonical model provider only on a host that keeps that binding out of its runtime aliases (bug 37)", tier = "unit", reproduces = false },
   { file = "test/backend.test.ts", name = "registers the backend with modelProvider by the host's runtime version (bug 37)", tier = "unit", reproduces = false },
   { file = "test/host-contract.test.ts", name = "leaves the cursor-cli models visible in the host's model picker with the backend built for this host's version (bug 37)", tier = "unit", reproduces = false },
@@ -425,16 +425,16 @@ tests = [
 
 # Release dry run 46260369274: the bug 37 scenario was red on OpenClaw 2026.10.34 (extended-stable), which has the
 # missing-modelProvider check but not 2026.11.5's self-binding filter, so the field would hide the cursor-cli models from
-# the model picker. Owner decision (2026-12-01): keep the warning on 2026.10.x and leave modelProvider out there. Fixed by
-# the scenario's version split at OWN_MODEL_PROVIDER_FROM (backlog 46): below it, it pins the warning (where the host has
-# the check) and the picker showing cursor-cli. No plugin code changed.
+# the model picker. Owner decision (2026-12-01): keep the warning on 2026.10.x and leave modelProvider out there. Closed
+# with no plugin change: the scenario splits at OWN_MODEL_PROVIDER_FROM (backlog 46) and pins the warning below it (where
+# the host has the check), and on every version that the installed plugin's backend keeps cursor-cli in the model picker.
 [[bug]]
 issue = 118
 title = "The bug 37 scenario requires no missing-modelProvider warning on OpenClaw 2026.10.34, where leaving the field out is the owner's choice"
 family = "backend-registration"
 tier = "gateway"
-fixed = true
+fixed = false
 tests = [
-  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning; below it the warning stays and cursor-cli stays in the model picker (#118); a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: the installed plugin's backend keeps cursor-cli in the model picker; from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning, below it the warning stays (#118); a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
   { file = "test/host-contract.test.ts", name = "leaves the cursor-cli models visible in the host's model picker with the backend built for this host's version (bug 37)", tier = "unit", reproduces = false },
 ]

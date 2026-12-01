@@ -1,8 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
-import { cursorAdapter } from "../../../src/adapters/cursor/index.ts";
-import { OWN_MODEL_PROVIDER_FROM, buildCliBackend, namesOwnModelProvider } from "../../../src/core/backend.ts";
+import { OWN_MODEL_PROVIDER_FROM, namesOwnModelProvider } from "../../../src/core/backend.ts";
 import { openclaw, replyLines, waitFor } from "../../live/harness.ts";
 import { REGRESSION_TIMEOUT_MS, describeRegression, gatewayAgentTurn, gatewayLog, runOutput, shortId, useRegressionGateway } from "../harness.ts";
 
@@ -18,17 +18,52 @@ function hostWarnsMissingModelProvider(): boolean {
   return readdirSync(dist).some((entry) => /\.(m?js)$/.test(entry) && readFileSync(join(dist, entry), "utf8").includes(MISSING_MODEL_PROVIDER));
 }
 
+/** The plugin the tier installed into the isolated state from the packed .tgz (a `--tgz` run's own): what the Gateway loads. */
+const installedPluginEntry = () => join(process.env.SPIKE_DIR ?? "", "state", "extensions", "openclaw-all-cli", "dist", "plugin.js");
+
+type RegisteredBackend = { id?: string; modelProvider?: string };
+
+/**
+ * The CLI backend the installed plugin registers on this host: its packed `dist/plugin.js` (not `src/`), registered
+ * against a minimal plugin API whose runtime version is this OpenClaw's. A `setup-only` load registers the backend and
+ * nothing else (no sweep, no reap, no live pool). `modelProvider` depends on the host version only, not on the config.
+ */
+async function installedBackend(hostVersion: string): Promise<RegisteredBackend> {
+  const { default: entry } = (await import(pathToFileURL(installedPluginEntry()).href)) as { default: { register: (api: unknown) => void } };
+  const backends: RegisteredBackend[] = [];
+  const quiet = () => {};
+  entry.register({
+    registrationMode: "setup-only",
+    pluginConfig: {},
+    config: {},
+    logger: { info: quiet, warn: quiet, error: quiet, debug: quiet },
+    runtime: { version: hostVersion },
+    registerCliBackend: (backend: RegisteredBackend) => backends.push(backend),
+    registerProvider: quiet,
+    registerService: quiet,
+  });
+  expect(backends.map((backend) => backend.id), `the installed plugin ${installedPluginEntry()} registers one cursor-cli backend`).toEqual(["cursor-cli"]);
+  return backends[0]!;
+}
+
 /**
  * Whether this OpenClaw's model picker (the `openclaw configure` wizard's provider filter) shows `cursor-cli` with the
- * backend the plugin builds for this version registered: the host's own `createModelPickerVisibleProviderPredicate`, run
- * against the isolated host's code (test/fixtures/host-code.ts, the host-contract tests' loader).
+ * given backend registered: the host's own `createModelPickerVisibleProviderPredicate`, run against the isolated host's
+ * code (test/fixtures/host-code.ts, the host-contract tests' loader, which reads OPENCLAW_ALL_CLI_HOST_DIST when it loads).
  */
-async function pickerShowsCursorCli(hostVersion: string): Promise<boolean> {
+async function pickerShowsCursorCli(backend: RegisteredBackend): Promise<boolean> {
+  const before = process.env.OPENCLAW_ALL_CLI_HOST_DIST;
   process.env.OPENCLAW_ALL_CLI_HOST_DIST = hostDist();
-  const { hostExport } = await import("../../fixtures/host-code.ts");
+  let hostExport: (typeof import("../../fixtures/host-code.ts"))["hostExport"];
+  try {
+    ({ hostExport } = await import("../../fixtures/host-code.ts"));
+  } finally {
+    if (before === undefined) delete process.env.OPENCLAW_ALL_CLI_HOST_DIST;
+    else process.env.OPENCLAW_ALL_CLI_HOST_DIST = before;
+  }
   const createPicker = await hostExport<() => (provider: string) => boolean>("createModelPickerVisibleProviderPredicate");
   const registry = (await hostExport<() => { cliBackends: unknown[] }>("requireActivePluginRegistry"))();
-  const entry = { backend: buildCliBackend(cursorAdapter, { settings: {}, hostVersion }), pluginId: "openclaw-all-cli" };
+  const entry = { backend, pluginId: "openclaw-all-cli" };
   registry.cliBackends.push(entry);
   try {
     return createPicker()("cursor-cli");
@@ -87,10 +122,11 @@ describeRegression("Gateway scenarios: the cursor-cli backend registration", () 
   // self binding out of its runtime alias list (before, it hid the models from the model picker: test/host-contract.test.ts).
   // On 2026.11.11 the old build is red here; on 2026.10.3 the scenario is green before and after.
   // #118 (owner decision, 2026-12-01): below OWN_MODEL_PROVIDER_FROM the plugin keeps the field out and the warning stays
-  // (2026.10.9 to 2026.11.4, the 2026.10.34 extended-stable among them): there the scenario pins the warning and that the
-  // cursor-cli models stay visible in the model picker, instead of the absence it pins from that version on.
+  // (2026.10.9 to 2026.11.4, the 2026.10.34 extended-stable among them): there the scenario pins the warning instead of
+  // the absence it pins from that version on. On every version, the backend the installed (packed) plugin registers for
+  // this host must keep the cursor-cli models in the host's model picker.
   it(
-    "bug 37: from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning; below it the warning stays and cursor-cli stays in the model picker (#118); a chat's second turn stays in its chat",
+    "bug 37: the installed plugin's backend keeps cursor-cli in the model picker; from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning, below it the warning stays (#118); a chat's second turn stays in its chat",
     async () => {
       // A turn first, so the log read below is one in which the Gateway loaded and ran the backend.
       const id = shortId();
@@ -130,16 +166,22 @@ describeRegression("Gateway scenarios: the cursor-cli backend registration", () 
       const warnings = log.split("\n").filter((line) => /missing modelProvider/.test(line));
       const diagnostics = (report.diagnostics ?? []).filter((diagnostic) => /modelProvider/.test(diagnostic.message ?? ""));
       const version = process.env.OPENCLAW_VERSION ?? "";
+      // On every version: the backend the installed plugin registers for this host keeps the cursor-cli models in the
+      // host's model picker (bug 37), so a wrong OWN_MODEL_PROVIDER_FROM in the packed build goes red here.
+      const backend = await installedBackend(version);
+      const backendEvidence = `OpenClaw ${version}, OWN_MODEL_PROVIDER_FROM ${OWN_MODEL_PROVIDER_FROM}, installed backend's modelProvider ${JSON.stringify(backend.modelProvider)}`;
+      expect(await pickerShowsCursorCli(backend), `${backendEvidence}: the model picker hides cursor-cli`).toBe(true);
+      // The packed build makes the same choice as this checkout's OWN_MODEL_PROVIDER_FROM (the warning checks below rely on it).
+      expect(backend.modelProvider, backendEvidence).toBe(namesOwnModelProvider(version) ? "cursor-cli" : undefined);
       if (namesOwnModelProvider(version)) {
         // OWN_MODEL_PROVIDER_FROM and later: the backend names its own provider, so no warning anywhere.
         expect(warnings, warnings.join("\n")).toEqual([]);
         expect(diagnostics, inspectOutput).toEqual([]);
         return;
       }
-      // Below OWN_MODEL_PROVIDER_FROM (#118, owner decision): the field stays out, so the cursor-cli models stay in the
-      // model picker, and a host with the check warns about exactly this backend.
+      // Below OWN_MODEL_PROVIDER_FROM (#118, owner decision): the field stays out, and a host with the check warns about
+      // exactly this backend (the Gateway's own proof that the backend it loaded carries no modelProvider).
       const below = `OpenClaw ${version}, below OWN_MODEL_PROVIDER_FROM ${OWN_MODEL_PROVIDER_FROM}`;
-      expect(await pickerShowsCursorCli(version), `${below}: the model picker hides cursor-cli`).toBe(true);
       if (hostWarnsMissingModelProvider()) {
         const messages = diagnostics.map((diagnostic) => diagnostic.message ?? "");
         expect(messages.length, `${below}: plugins inspect --runtime does not report the missing modelProvider\n${inspectOutput}`).toBeGreaterThan(0);
