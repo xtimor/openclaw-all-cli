@@ -1,6 +1,6 @@
 import { isPluginSupplied, readStoredKey, resolveCliKey, type ReadStoredKey } from "./auth-store.ts";
 import { nativeAuthMarkerFor, backendIdFor } from "./backend.ts";
-import { defaultCatalogRow, type CatalogRow, type ModelCatalog } from "./catalog.ts";
+import type { CatalogRow, ModelCatalog } from "./catalog.ts";
 import { readBackendConfig } from "./config.ts";
 import { withoutKeys } from "./env.ts";
 import { homeDirFor } from "./home.ts";
@@ -90,8 +90,11 @@ export function createSyntheticAuthProvider(adapter: CliAdapter, catalog?: Model
     ...(catalog && flags.models
       ? {
           /**
-           * The account's models, listed by the CLI itself. Without a working login the CLI cannot
-           * list anything, so only the default model is offered and the host shows it unavailable.
+           * The account's models, listed by the CLI itself. Without a working login (none, a refused
+           * key, a degraded status) the CLI cannot list anything, and the provider offers no model at
+           * all: OpenClaw 2026.10.34 lists a catalog row it has no auth for when it is the configured
+           * model, and counts it on the provider card ("0 of 1 models available"), so a placeholder
+           * row would read as a model the account has (issues #116, #117, #119; 2026.10.3 hid it).
            */
           catalog: {
             order: "late" as const,
@@ -110,6 +113,7 @@ export function createSyntheticAuthProvider(adapter: CliAdapter, catalog?: Model
               context.signal?.throwIfAborted();
               // Images are offered only when the manifest decided the adapter handles them (P13).
               const input: Array<"text" | "image"> = flags.images ? ["text", "image"] : ["text"];
+              // Logged out: no row. A failed listing with a working login still offers the default model (`catalog.list`).
               const rows =
                 status === "available"
                   ? await catalog.list({
@@ -119,7 +123,7 @@ export function createSyntheticAuthProvider(adapter: CliAdapter, catalog?: Model
                       ...(home ? { lockDir: home } : {}),
                       ...(isolate ? { isolateKey: true } : {}),
                     })
-                  : [defaultCatalogRow(adapter)];
+                  : [];
               return {
                 provider: { baseUrl: CLI_BASE_URL, api: CLI_PLACEHOLDER_API, models: rows.map((row) => toModelDefinition(row, input)) },
               };

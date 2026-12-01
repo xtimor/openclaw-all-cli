@@ -1227,14 +1227,20 @@ describe("provider catalog entry", () => {
     expect(seen).toEqual([true, false, false]);
   });
 
-  it("offers only Auto, and does not start Cursor, without a login or API key", async () => {
+  it("offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", async () => {
+    // OpenClaw 2026.10.34 lists a configured model the catalog offers without auth, and counts it on the provider card:
+    // a placeholder Auto row would read as a model the account has. The provider entry stays, with no rows.
     const list = vi.fn(quickList.listModels);
     const adapter = { ...quickList, listModels: list };
     const entry = createSyntheticAuthProvider(adapter, createModelCatalog(adapter)) as unknown as {
       catalog: { run: (context: unknown) => Promise<Result> };
     };
-    const result = await entry.catalog.run({ config, env: fakeEnv({ FAKE_CURSOR_LOGGED_IN: "0" }) });
-    expect(ids(result)).toEqual(["auto"]);
+    const loggedOut: Array<Record<string, string>> = [{ FAKE_CURSOR_LOGGED_IN: "0" }, { FAKE_CURSOR_STATUS_TEXT: "Logged in (unable to fetch user details)" }];
+    for (const env of loggedOut) {
+      const result = await entry.catalog.run({ config, env: fakeEnv(env) });
+      expect(result?.provider).toMatchObject({ baseUrl: "cli://local", api: "openai-completions" });
+      expect(ids(result), JSON.stringify(env)).toEqual([]);
+    }
     expect(list).not.toHaveBeenCalled();
   });
 

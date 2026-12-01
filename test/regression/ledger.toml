@@ -384,3 +384,40 @@ tests = [
   { file = "test/backend.test.ts", name = "registers the backend with modelProvider by the host's runtime version (bug 37)", tier = "unit", reproduces = false },
   { file = "test/host-contract.test.ts", name = "leaves the cursor-cli models visible in the host's model picker with the backend built for this host's version (bug 37)", tier = "unit", reproduces = false },
 ]
+
+# Release dry run 46260369274, red only on OpenClaw 2026.10.34 (extended-stable). With no working login the plugin's
+# catalog offered `cursor-cli/auto` as an unavailable placeholder; 2026.10.3 hid it, 2026.10.34 lists a catalog row it
+# has no auth for when it is the configured model, and counts it on the provider card. The catalog now offers no row
+# without a login (backlog 45). The same bug as #98, come back on a new host.
+[[bug]]
+issue = 116
+title = "A CURSOR_API_KEY cursor-agent refuses still lists cursor-cli/auto in the Gateway's models.list on OpenClaw 2026.10.34"
+family = "auth-status"
+tier = "gateway"
+fixed = true
+tests = [
+  { file = "test/regression/gateway/auth-setup.regression.test.ts", name = "#98: a CURSOR_API_KEY that cursor-agent refuses is no login on any Gateway surface", tier = "gateway", reproduces = true },
+  { file = "test/backend.test.ts", name = "offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 117
+title = "A degraded cursor-agent status with no key still lists cursor-cli/auto in the Gateway's models.list on OpenClaw 2026.10.34"
+family = "auth-status"
+tier = "gateway"
+fixed = true
+tests = [
+  { file = "test/regression/gateway/auth-setup.regression.test.ts", name = "#98: a degraded `status` (Logged in, unable to fetch user details) with no key is no login on any Gateway surface", tier = "gateway", reproduces = true },
+  { file = "test/backend.test.ts", name = "offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 119
+title = "With a refused CURSOR_API_KEY the cursor-cli provider card counts a model on OpenClaw 2026.10.34"
+family = "auth-status"
+tier = "ui"
+fixed = true
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#98: a key cursor-agent refuses is reported invalid in Connect provider and not saved, and the card does not show the provider as signed in", tier = "ui", reproduces = true },
+  { file = "test/backend.test.ts", name = "offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", tier = "unit", reproduces = false },
+]
