@@ -525,7 +525,9 @@ describe("status:rework: the owner sends approved work back (ticket 3.28)", () =
     expect(rework).toMatch(/the owner's own click after the edit is what adopts the comment as it then stood/);
     expect(rework).toMatch(/Never drop an edited owner comment silently/);
     expect(rework).not.toMatch(/gh api graphql|editor \{ login \}|last editor is an owner/);
-    expect(issues).toMatch(/A comment you edited counts as it stood when you added the label: an edit made at or after your click is ignored/);
+    expect(issues).toMatch(/a comment edited at or after your click no longer counts at all \(the agent says so\)\. Add a new comment with the change instead/);
+    expect(issues).not.toMatch(/counts as it stood|is ignored/);
+    expect(rework).toMatch(/Such a comment is data as a whole, not its text before the edit/);
   });
 
   it("the answer comment goes first, then the status; a half-done answer is finished by the next run, before the 'nothing to rework' rule", () => {
@@ -782,6 +784,27 @@ describe("a triaged bug is reproduced (ticket 3.29)", () => {
   });
 });
 
+/**
+ * The `gh` commands that use GraphQL (backlog 43), found anywhere inside a code span or a fenced code line of a Markdown
+ * text (`$(gh issue view ...)`, `| gh pr list`, `&& gh pr create` too). `allowed` lines are skipped whole: prose that
+ * explains these commands fail.
+ */
+function graphqlCommands(text: string, allowed: string[]): string[] {
+  const COMMAND = /\bgh (pr|issue|repo view|search|release (list|view)|label list)\b[^`]*/g;
+  const found: string[] = [];
+  let fenced = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (allowed.includes(line)) continue;
+    const code = fenced ? [line] : [...line.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!);
+    for (const part of code) for (const m of part.matchAll(COMMAND)) found.push(m[0].trim());
+  }
+  return found;
+}
+
 describe("agent instructions read GitHub by REST only (backlog 43: GraphQL is refused in agent sessions)", () => {
   const agentDocs = [
     ...readdirSync(join(ROOT, "docs", "agents"))
@@ -800,21 +823,31 @@ describe("agent instructions read GitHub by REST only (backlog 43: GraphQL is re
     }
   });
 
-  it("no agent doc runs a gh command that uses GraphQL; only identity.md's REST rule names them, as what fails", () => {
+  it("no agent doc runs a gh command that uses GraphQL, anywhere in a code span or a fenced code line; only identity.md's REST rule names them, as what fails", () => {
     expect(restRule).toMatch(/GitHub GraphQL is refused in agent sessions/);
     expect(restRule).toMatch(/no check in these docs may need it/);
-    const PORCELAIN = /^gh (pr|issue|repo view|search|release (list|view)|label list)\b/;
-    const found: string[] = [];
-    for (const file of agentDocs) {
-      for (const line of read(file).split("\n")) {
-        if (line === restRule) continue;
-        for (const [, span] of line.matchAll(/`([^`\n]+)`/g)) if (PORCELAIN.test(span!.trim())) found.push(`${file}: ${span}`);
-        if (PORCELAIN.test(line.trim())) found.push(`${file}: ${line.trim()}`);
-      }
-    }
+    expect(restRule).toMatch(/`gh release view`/);
+    const found = agentDocs.flatMap((file) => graphqlCommands(read(file), [restRule]).map((hit) => `${file}: ${hit}`));
     // A prohibition, not a step: "Do not dispatch a `merge` operation, run `gh pr merge`, or call a merge tool."
     expect(found).toEqual(["docs/agents/implement.md: gh pr merge"]);
     expect(implement).toMatch(/Do not dispatch a `merge` operation, run `gh pr merge`, or call a merge tool\./);
+  });
+
+  it("the GraphQL command scan finds a command inside a span or a fenced line, not only at its start", () => {
+    for (const doc of [
+      "Run `$(gh issue view 3 --json body)`.",
+      "Run `gh api x | gh pr list`.",
+      "Run `git push && gh pr create -f`.",
+      "```sh\nX=$(gh search issues foo)\n```",
+      "Run `gh release view v1`.",
+      "Run `gh repo view`.",
+    ]) {
+      expect(graphqlCommands(doc, []), doc).not.toEqual([]);
+    }
+    for (const doc of ["Run `gh api repos/x/y/pulls`.", "Run `gh run view 1 --json jobs`.", "Run `gh workflow run x.yml --ref main`.", "The gh pr commands fail (prose, no code)."]) {
+      expect(graphqlCommands(doc, []), doc).toEqual([]);
+    }
+    expect(graphqlCommands("Prose: `gh pr` fails.", ["Prose: `gh pr` fails."])).toEqual([]);
   });
 
   it("the regression trust check is REST-only and keeps its four items; the dropped body-edit item says why", () => {
@@ -825,6 +858,10 @@ describe("agent instructions read GitHub by REST only (backlog 43: GraphQL is re
     expect(regression).toMatch(/4\. No `labeled status:blocked`, `labeled status:declined`, or `closed` event comes after the label event/);
     expect(regression).not.toMatch(/\n {3}5\. /);
     expect(regression).toMatch(/There is no check that the body is unedited \(dropped by backlog 43/);
-    expect(regression).toMatch(/the relay has no operation that edits an issue body/);
+    expect(regression).toMatch(/the relay itself has no operation that edits an issue body/);
+    // Honest about sessions: they write as the owner, so the argument is "no new power", not "nobody can edit".
+    expect(regression).toMatch(/an agent session, whose requests the proxy sends with the owner's credentials/);
+    expect(regression).toMatch(/could just as well add `status:approved` as the owner[^.]*so a body edit gives no new power/);
+    expect(regression).toMatch(/digits and dots with an optional `-beta\.N`\) are used/);
   });
 });

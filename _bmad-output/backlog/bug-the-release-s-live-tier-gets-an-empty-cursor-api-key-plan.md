@@ -71,3 +71,4 @@ Oneshot: one workflow key, comments, one test rewritten and one added, doc lines
 - `scripts/ci-check.sh` green (Node 24.22.0 and OpenClaw 2026.10.3 in `.spike/`, `npm ci`, plan gate "no plan became finished", typecheck, `npm test` 79 files passed and 35 skipped, 2366 tests passed and 115 skipped, build, package allowlist 4 passed, `npm pack --dry-run`, install smoke `status=loaded`).
 - actionlint: not run here (not installed; fetching it was refused in this session); CI's `actionlint` job runs it on the pull request.
 - Not verifiable here: the key reaching the called `live` job; the next release dry run's "Cursor key" step shows it.
+- After review patch round 1 (both tickets, 2026-12-01): `scripts/ci-check.sh` green again (`npm test` 79 files passed and 35 skipped, 2369 tests passed and 114 skipped; build, allowlist, pack, install smoke).
