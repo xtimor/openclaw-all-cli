@@ -30,7 +30,8 @@ const chunkCache = new Map<string, Chunk>();
 function findChunk(name: string): Chunk {
   const cached = chunkCache.get(name);
   if (cached) return cached;
-  const declaration = new RegExp(`^(?:async )?function ${name.replace(/[$]/g, "\\$&")}\\(`, "m");
+  // A top-level declaration starts a line, or (in a minified chunk, as 2026.11.13 ships) follows a `;` or `}`.
+  const declaration = new RegExp(`(?:^|[;}])(?:async )?function ${name.replace(/[$]/g, "\\$&")}\\(`, "m");
   const found: Chunk[] = [];
   for (const entry of readdirSync(HOST_DIST)) {
     if (!entry.endsWith(".mjs") && !entry.endsWith(".js")) continue;
@@ -118,7 +119,7 @@ async function importFrom(chunkFile: string, specifier: string): Promise<Record<
  */
 export async function hostExport<T = (...args: any[]) => any>(name: string): Promise<T> {
   const chunk = findChunk(name);
-  const lists = [...chunk.source.matchAll(/^export \{([^}]*)\}/gm)].flatMap((match) => match[1]!.split(","));
+  const lists = [...chunk.source.matchAll(/(?:^|[;}])export ?\{([^}]*)\}/gm)].flatMap((match) => match[1]!.split(","));
   let alias: string | undefined;
   for (const item of lists) {
     const parts = item.trim().split(/\s+as\s+/);

@@ -1,11 +1,9 @@
-import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { MOCK_API_SCRIPT } from "../fixtures/paths.ts";
-import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, gatewayLogFile, openclaw, openclawAtLeast2026_11, startGateway, waitFor, type TestGateway } from "./harness.ts";
+import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, gatewayLogFile, openclaw, openclawAtLeast2026_11, startGateway, startMockApi, waitFor, type MockApi, type TestGateway } from "./harness.ts";
 
 const PORT = 18_913;
 const PROFILE = "cursor-cli:manual";
@@ -21,7 +19,7 @@ describeLive("chat continuity across a model switch (P15)", () => {
   const root = mkdtempSync(join(tmpdir(), "oac-live-history-"));
   const requestLog = join(root, "mock-requests.jsonl");
   let gateway: TestGateway;
-  let mock: ChildProcess | undefined;
+  let mock: MockApi | undefined;
   let profileAdded = false;
   let priorPrimary: string | undefined;
 
@@ -119,16 +117,9 @@ describeLive("chat continuity across a model switch (P15)", () => {
     const key = process.env.CURSOR_API_KEY;
     expect(key, "CURSOR_API_KEY is needed for the profile steps").toBeTruthy();
     // The mock API model.
-    mock = spawn(process.execPath, [MOCK_API_SCRIPT, requestLog], { stdio: ["ignore", "pipe", "inherit"] });
-    const port = await new Promise<number>((resolve, reject) => {
-      mock!.once("error", reject);
-      mock!.stdout!.on("data", (chunk: Buffer) => {
-        const match = /listening (\d+)/.exec(chunk.toString("utf8"));
-        if (match) resolve(Number(match[1]));
-      });
-    });
+    mock = await startMockApi(requestLog);
     const provider = JSON.stringify({
-      baseUrl: `http://127.0.0.1:${port}/v1`,
+      baseUrl: `http://127.0.0.1:${mock.port}/v1`,
       api: "openai-completions",
       apiKey: "sk-mock",
       models: [{ id: "echo", name: "echo" }],
@@ -147,7 +138,7 @@ describeLive("chat continuity across a model switch (P15)", () => {
     openclaw(["config", "unset", "models.providers.mockapi"]);
     if (priorPrimary) openclaw(["config", "set", "agents.defaults.model.primary", priorPrimary]);
     else openclaw(["config", "unset", "agents.defaults.model.primary"]);
-    mock?.kill("SIGTERM");
+    await mock?.stop();
     rmSync(root, { recursive: true, force: true });
   }, 180_000);
 

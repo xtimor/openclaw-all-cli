@@ -24,6 +24,7 @@ This host has no `cursor-agent` browser login: `cursor-agent status` prints `Not
 `models.authStatus` has no `cursor-cli` row in any state; its `providerCapabilities` entry lists the two login options. The card never reflects a state change, in either direction.
 
 - A lost credential does not show on the card: the line reads `Not configured` with and without it. It shows in the model list (47 rows shrink to `auto`) and in a failed turn.
+- Changed 2026-12-01 (backlog 45, issues [#116](https://github.com/xtimor/openclaw-all-cli/issues/116), [#117](https://github.com/xtimor/openclaw-all-cli/issues/117), [#119](https://github.com/xtimor/openclaw-all-cli/issues/119)): the `auto` row without a credential measured here was the plugin's placeholder, which this host (2026.10.10) lists because it is the configured model. The plugin now offers no row when `cursor-agent` answers with no login, so with no credential the list is empty (the 47 rows shrink to none, not to `auto`) and the card counts no model. The measurements above are kept as taken.
 - The card recovers without a restart: after the key is back the Gateway reloads the plugin config and the 47 models return within seconds. The card needed no recovery, since it never changed.
 - A key in the Gateway environment does **not** turn the line into "API key from environment" on 2026.10.10: the line stays `Not configured`. The environment lookup knows provider environment variables from OpenClaw's own mapping, and the plugin declares none.
 

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -94,10 +94,11 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     expect(result.status === 0 || command === undefined).toBe(true);
   };
 
-  /** A shim that runs the fake agent and tags its command line, so a test can find its processes. */
-  function fakeShim(name: string, marker: string): string {
+  /** A shim that runs the fake agent and tags its command line, so a test can find its processes; with `log`, the fake logs every message there (with its pid). */
+  function fakeShim(name: string, marker: string, log?: string): string {
     const file = join(root, name);
-    writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CURSOR_AGENT}" "$@" --oac-marker=${marker}\n`);
+    const logLine = log ? `export FAKE_CURSOR_LOG="${log}"\n` : "";
+    writeFileSync(file, `#!/bin/sh\n${logLine}exec "${process.execPath}" "${FAKE_CURSOR_AGENT}" "$@" --oac-marker=${marker}\n`);
     chmodSync(file, 0o755);
     return file;
   }
@@ -113,9 +114,9 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
     return gateway;
   }
 
-  const ask = (gateway: TestGateway | undefined, agent: string, session: string, message: string, extra: string[] = []) =>
+  const ask = (gateway: TestGateway | undefined, agent: string, session: string, message: string, extra: string[] = [], timeoutMs = 280_000) =>
     openclawAsync(["agent", ...(gateway ? [] : ["--local"]), "--agent", agent, "--session-id", session, "--message", message, ...extra], {
-      timeoutMs: 280_000,
+      timeoutMs,
       ...(gateway ? { env: gateway.env } : {}),
     });
 
@@ -412,14 +413,55 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
   }, 300_000);
 
   it("ends a hung turn with the host timeout and leaves no process (fake agent, --timeout 10)", async () => {
-    const marker = `timeout-${stamp}`;
-    useCommand(fakeShim("fake-timeout", marker));
+    // Each try its own marker, log and session: a retry must not see an earlier try's processes or prompts.
+    const tryStamp = Date.now();
+    const marker = `timeout-${tryStamp}`;
+    const log = join(root, `fake-timeout-${tryStamp}.jsonl`);
+    useCommand(fakeShim("fake-timeout", marker, log));
+    // OpenClaw 2026.11 answers a CLI that timed out without output with a follow-up turn in the same session (the
+    // "[OpenClaw exec completion]" system event, `enqueueSessionEventForHost` in the CLI runner). In a one-shot
+    // `agent --local` process the host waits for that turn ("Waiting for 1 background task to finish") and never closes
+    // its CLI live session, so the process does not exit (checked on 2026.11.10 and 2026.11.13 with this fake, backlog
+    // 49). Through a Gateway the follow-up turn runs as in production and its warm process is the Gateway's. 2026.10
+    // has no follow-up turn: the one-shot run stays the check there.
+    const gateway = openclawAtLeast2026_11() ? await newGateway() : undefined;
+    const session = `live-ops-timeout-${tryStamp}`;
+    const gatewayLog = gateway ? gatewayLogs.get(gateway)! : undefined;
+    // Only what the Gateway logs from here on is this turn's: not its start, plugin load or health lines.
+    const logFrom = gatewayLog && existsSync(gatewayLog) ? statSync(gatewayLog).size : 0;
     const started = Date.now();
-    const result = await ask(undefined, AGENTS[0]!, `live-ops-timeout-${stamp}`, "[[hang]] never ends", ["--timeout", "10"]);
-    const output = (result.stdout + result.stderr).toLowerCase();
+    // Killed a little after the 120 s bound, so a client that hangs fails the bound below, not the test's timeout.
+    const result = await ask(gateway, AGENTS[0]!, session, "[[hang]] never ends", ["--timeout", "10"], 130_000);
     expect(Date.now() - started).toBeLessThan(120_000);
+    // A one-shot run prints the host's log lines itself; through a Gateway the client gets the error alone ("CLI produced
+    // no output for 9s and was terminated.") and the host's lines are in the Gateway's console log, read from `logFrom`
+    // and without its color codes.
+    const turnLog = gatewayLog && existsSync(gatewayLog) ? readFileSync(gatewayLog).subarray(logFrom).toString("utf8").replace(/\x1b\[[0-9;]*m/g, "") : "";
+    const output = (result.stdout + result.stderr + turnLog).toLowerCase();
     expect(result.status === 0 && !/time/.test(output)).toBe(false);
     expect(output).toMatch(/time(d)? ?out/);
+    if (gateway) {
+      // The host's watchdog line for this very turn (2026.11: `cli watchdog timeout: provider=... session=<id> ...`).
+      const watchdog = turnLog.split("\n").find((line) => line.includes("cli watchdog timeout: provider=cursor-cli") && line.includes(`session=${session}`));
+      expect(watchdog, `no watchdog line for session ${session} in the Gateway log after the turn started`).toBeDefined();
+    }
+    if (!gateway) {
+      expect(await waitFor(() => processesWith(`--oac-marker=${marker}`).length === 0, 20_000)).toBe(true);
+      return;
+    }
+    // The hung turn's process (the one that got the prompt) is gone at once; the follow-up turn's warm process goes
+    // with the Gateway, and then no process of the fake is left.
+    const hung = (existsSync(log) ? readFileSync(log, "utf8") : "")
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as { pid?: number; method?: string; params?: unknown })
+      .filter((entry) => entry.method === "session/prompt" && JSON.stringify(entry.params).includes("[[hang]]"))
+      .map((entry) => entry.pid!);
+    expect(hung).toHaveLength(1);
+    expect(await waitFor(async () => await allGone(hung), 20_000)).toBe(true);
+    await gateway.stop();
     expect(await waitFor(() => processesWith(`--oac-marker=${marker}`).length === 0, 20_000)).toBe(true);
-  }, 300_000);
+    // Gateway start (120 s at most), the bounded turn (130 s), the waits and the stop: all within this test's timeout.
+  }, 360_000);
 });

@@ -4,7 +4,7 @@
 //
 //   node scripts/regression-result.mjs --out <file> --requested <request> [--version <v>] [--sha256 <sha>]
 //     [--tier-status <code>] --exit-code <code> --seconds <n> [--report <vitest json report>]
-//     [--tier live --turn-cap <n> [--tries <file>] [--turns <file>] [--tokens <file>] [--measurements <file>]]
+//     [--tier live --turn-cap <n> [--tries <file>] [--turns <file>] [--tokens <file>] [--measurements <file>] [--stopped <reason>]]
 //
 // Writes {requested, version, sha256, result, exitCode, seconds, failed}. `result` is passed (the tier ran and exited 0),
 // failed (it ran and did not), or error (no --tier-status: the run stopped before the tier finished). `failed` lists
@@ -19,8 +19,9 @@
 // (the turn meter's log, test/live/turn-meter.mjs), `turnCap`, `tokens` (scripts/live-tokens.mjs: the summed counts,
 // or null while unknown, never 0), and `measurements` ({name: [values]}, from `recordMeasurement` in
 // test/live/harness.ts). Its `failed` entries end with the last failure message (`<file> > <name>: <message>`), and
-// refused turns add `turn cap <n> reached: <m> turns refused` and make it failed. With CURSOR_API_KEY set, the key is
-// replaced by `<CURSOR_API_KEY>` everywhere in the file.
+// refused turns add `turn cap <n> reached: <m> turns refused` and make it failed. `--stopped <reason>` (the runner
+// stopped a hung or overrunning run, backlog 48) adds the reason to `failed` and makes it failed. With CURSOR_API_KEY
+// set, the key is replaced by `<CURSOR_API_KEY>` everywhere in the file.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
@@ -39,6 +40,7 @@ const FLAGS = {
   "--turns": "turns",
   "--tokens": "tokens",
   "--measurements": "measurements",
+  "--stopped": "stopped",
 };
 
 function parseArgs(argv) {
@@ -184,12 +186,14 @@ try {
   let failed = failedTests(options.report);
   let live;
   if (options.tier === "live") ({ failed, live } = liveFields(options, failed));
+  // The runner stopped the tests (a hang or the time budget, scripts/regression.sh live): failed, with the reason.
+  if (options.stopped) failed = [...failed, options.stopped];
   const summary = {
     requested: options.requested ?? null,
     version: options.version || null,
     sha256: options.sha256 || null,
     ...(live ? { tier: "live" } : {}),
-    result: live?.refusedTurns && result === "passed" ? "failed" : result,
+    result: (live?.refusedTurns || options.stopped) && result === "passed" ? "failed" : result,
     exitCode: number(options.exitCode),
     seconds: number(options.seconds),
     failed,
@@ -205,6 +209,6 @@ try {
   writeFileSync(options.out, text);
 } catch (error) {
   console.error(`regression-result: ${error instanceof Error ? error.message : String(error)}`);
-  console.error("usage: regression-result.mjs --out <file> --requested <request> [--version <v>] [--sha256 <sha>] [--tier-status <code>] --exit-code <code> --seconds <n> [--report <file>] [--tier live --turn-cap <n> --tries <file> --turns <file> --tokens <file> --measurements <file>]");
+  console.error("usage: regression-result.mjs --out <file> --requested <request> [--version <v>] [--sha256 <sha>] [--tier-status <code>] --exit-code <code> --seconds <n> [--report <file>] [--tier live --turn-cap <n> --tries <file> --turns <file> --tokens <file> --measurements <file> --stopped <reason>]");
   process.exitCode = 2;
 }

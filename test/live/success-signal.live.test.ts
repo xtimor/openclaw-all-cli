@@ -1,4 +1,3 @@
-import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -6,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { CURSOR_PERMISSIONS } from "../../src/adapters/cursor/index.ts";
-import { MOCK_API_SCRIPT } from "../fixtures/paths.ts";
 import {
   ISOLATED_STATE_DIR,
   LIVE_TIMEOUT_MS,
@@ -15,10 +13,12 @@ import {
   openclaw,
   openclawAsync,
   startGateway,
+  startMockApi,
   waitFor,
   watchGatewayEvents,
   type GatewayEventWatcher,
   type GatewayFrame,
+  type MockApi,
   type OpenClawResult,
   type TestGateway,
 } from "./harness.ts";
@@ -47,7 +47,7 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
   let root = "";
   let gateway: TestGateway | undefined;
   let watcher: GatewayEventWatcher | undefined;
-  let mock: ChildProcess | undefined;
+  let mock: MockApi | undefined;
   let requestLog = "";
   const prior = new Map<string, string | undefined>();
   const agentsAdded: string[] = [];
@@ -150,15 +150,8 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
     requestLog = join(root, "mock-requests.jsonl");
     for (const key of CONFIG_KEYS) prior.set(key, readConfig(key));
     // The mock API model.
-    mock = spawn(process.execPath, [MOCK_API_SCRIPT, requestLog], { stdio: ["ignore", "pipe", "inherit"] });
-    const mockPort = await new Promise<number>((resolve, reject) => {
-      mock!.once("error", reject);
-      mock!.stdout!.on("data", (chunk: Buffer) => {
-        const match = /listening (\d+)/.exec(chunk.toString("utf8"));
-        if (match) resolve(Number(match[1]));
-      });
-    });
-    const provider = JSON.stringify({ baseUrl: `http://127.0.0.1:${mockPort}/v1`, api: "openai-completions", apiKey: "sk-mock", models: [{ id: "echo", name: "echo" }] });
+    mock = await startMockApi(requestLog);
+    const provider = JSON.stringify({ baseUrl: `http://127.0.0.1:${mock.port}/v1`, api: "openai-completions", apiKey: "sk-mock", models: [{ id: "echo", name: "echo" }] });
     expect(openclaw(["config", "set", "models.providers.mockapi", provider, "--strict-json"]).status).toBe(0);
     // The plugin loads at Gateway startup only when the config names it (OpenClaw #148584).
     expect(openclaw(["config", "set", "agents.defaults.model.primary", "cursor-cli/auto"]).status).toBe(0);
@@ -187,7 +180,7 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
       if (value === undefined) openclaw(["config", "unset", key]);
       else openclaw(["config", "set", key, value, "--strict-json"]);
     }
-    mock?.kill("SIGTERM");
+    await mock?.stop();
     if (root) rmSync(root, { recursive: true, force: true });
   }, 240_000);
 

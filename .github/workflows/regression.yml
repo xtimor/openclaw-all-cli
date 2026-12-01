@@ -274,13 +274,16 @@ jobs:
   # The live tier (ticket 4.5): the only job with the Cursor key, from the environment `regression`. The key is in the
   # env of the steps that need it, never in an output; the result and the logs it uploads are scrubbed of it first. One
   # version at a time (the turns share one Cursor account). About an hour and a half of tier; the turn cap and
-  # `timeout-minutes` bound the cost.
+  # `timeout-minutes` bound the cost. The tests themselves stop at LIVE_BUDGET_MINUTES (the tier step, backlog 48), and
+  # the job's limit leaves 25 minutes above it for setup, the token reader and the steps after the tier, so the job
+  # always ends with a result file: release dry run 46632584605 hung after its tests until the old 120-minute limit
+  # cancelled it, and the gate saw no result.
   live:
     needs: resolve
     if: inputs.tier == 'live' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
     name: live (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 130
     environment: regression
     permissions:
       contents: read
@@ -346,6 +349,8 @@ jobs:
           TURN_CAP: ${{ inputs.live_turn_cap }}
           TGZ_DIR: ${{ inputs.tgz_artifact && format('{0}/regression-tgz', runner.temp) || '' }}
           FORCE_RED: ${{ inputs.force_red }}
+          # The tests' time budget (scripts/regression.sh live): 25 minutes below the job's timeout-minutes.
+          LIVE_BUDGET_MINUTES: "105"
         run: scripts/regression-job.sh live
       - if: always() && steps.tier.outputs.setup == 'done' && steps.cache-tested.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -385,8 +390,9 @@ jobs:
       # The Gateway logs (as in the tier job), the run's own records (.regression/live/<version>: the turn log, tries,
       # tokens, measurements), and the console output (tier.log). A Gateway log could quote the key (the Test connection
       # check saves it as an auth profile), so every collected file is scrubbed of it before the upload; the state,
-      # which holds that profile, is never uploaded.
-      - if: failure()
+      # which holds that profile, is never uploaded. Also when the job was cancelled (its timeout-minutes, backlog 48):
+      # the logs are what shows where it hung.
+      - if: failure() || cancelled()
         name: Collect the failure logs
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
@@ -401,7 +407,7 @@ jobs:
           cp "${TMPDIR:-/tmp}"/openclaw/*.log .regression/logs/gateway/ 2>/dev/null || true
           cp -r ".regression/live/$OPENCLAW/." .regression/logs/live/ 2>/dev/null || true
           node scripts/scrub-key.mjs .regression/logs
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ARTIFACTS }}-logs-${{ matrix.version }}

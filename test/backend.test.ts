@@ -1227,15 +1227,46 @@ describe("provider catalog entry", () => {
     expect(seen).toEqual([true, false, false]);
   });
 
-  it("offers only Auto, and does not start Cursor, without a login or API key", async () => {
+  it("offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", async () => {
+    // Newer OpenClaw (2026.10.10 and later, 2026.10.34 among them) lists a configured model the catalog offers without auth,
+    // and counts it on the provider card: a placeholder Auto row would read as a model the account has. The provider entry
+    // stays, with no rows: logged out, a degraded status (#117), and a key `about` refuses (#116, #119).
     const list = vi.fn(quickList.listModels);
     const adapter = { ...quickList, listModels: list };
     const entry = createSyntheticAuthProvider(adapter, createModelCatalog(adapter)) as unknown as {
       catalog: { run: (context: unknown) => Promise<Result> };
     };
-    const result = await entry.catalog.run({ config, env: fakeEnv({ FAKE_CURSOR_LOGGED_IN: "0" }) });
+    const loggedOut: Array<Record<string, string>> = [
+      { FAKE_CURSOR_LOGGED_IN: "0" },
+      { FAKE_CURSOR_STATUS_TEXT: "Logged in (unable to fetch user details)" },
+      // A unique key: the key check's verdict is cached per key for the process.
+      { FAKE_CURSOR_ABOUT: "invalid", CURSOR_API_KEY: `refused-${Date.now()}-${Math.random()}` },
+    ];
+    for (const env of loggedOut) {
+      const result = await entry.catalog.run({ config, env: fakeEnv(env) });
+      expect(result?.provider).toMatchObject({ baseUrl: "cli://local", api: "openai-completions" });
+      expect(ids(result), JSON.stringify(env)).toEqual([]);
+    }
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("keeps offering Auto when the login probe gets no answer in time (backlog 45 review)", async () => {
+    // A hung `status` or `about` says nothing either way: the default row stays, as before the #116 fix, and no listing runs.
+    const list = vi.fn(quickList.listModels);
+    const adapter = { ...quickList, listModels: list, probeAuth: async () => "unanswered" as const };
+    const entry = createSyntheticAuthProvider(adapter, createModelCatalog(adapter)) as unknown as {
+      catalog: { run: (context: unknown) => Promise<Result> };
+    };
+    const result = await entry.catalog.run({ config, env: fakeEnv() });
     expect(ids(result)).toEqual(["auto"]);
     expect(list).not.toHaveBeenCalled();
+    // An answer that is no login, by contrast, offers nothing.
+    for (const status of ["missing", "unreadable"] as const) {
+      const answered = createSyntheticAuthProvider({ ...adapter, probeAuth: async () => status }, createModelCatalog(adapter)) as unknown as {
+        catalog: { run: (context: unknown) => Promise<Result> };
+      };
+      expect(ids(await answered.catalog.run({ config, env: fakeEnv() })), status).toEqual([]);
+    }
   });
 
   it("lists the models with only CURSOR_API_KEY set", async () => {

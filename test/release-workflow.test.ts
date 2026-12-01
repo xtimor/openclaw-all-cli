@@ -274,3 +274,27 @@ describe("ci.yml: actionlint proves the workflows on every pull request", () => 
     expect(ci).not.toContain("-shellcheck=");
   });
 });
+
+describe("regression.yml: the live job always ends with a result (backlog 48)", () => {
+  const live = jobsOf(REGRESSION).get("live") ?? "";
+  /** The minutes between the tests' budget and the job's limit: setup, the token reader and the steps after the tier. */
+  const MARGIN_MINUTES = 25;
+
+  it("gives the job's timeout-minutes at least the documented margin above the tests' LIVE_BUDGET_MINUTES", () => {
+    const timeout = Number(/^ {4}timeout-minutes: (\d+)$/m.exec(live)?.[1]);
+    const budget = Number(/^ +LIVE_BUDGET_MINUTES: "(\d+)"$/m.exec(live)?.[1]);
+    expect(timeout).toBeGreaterThan(0);
+    expect(budget).toBeGreaterThan(0);
+    expect(timeout - budget).toBeGreaterThanOrEqual(MARGIN_MINUTES);
+    // The script's own default is the job's value, so a local run is bounded the same way.
+    expect(read("scripts/regression.sh")).toContain(`BUDGET_MINUTES="\${LIVE_BUDGET_MINUTES:-${budget}}"`);
+  });
+
+  it("collects and uploads the failure logs also when the job is cancelled", () => {
+    const steps = live.split(/\n(?= {6}- )/);
+    const collect = steps.find((step) => step.includes("name: Collect the failure logs"));
+    const upload = steps.find((step) => step.includes("uses: actions/upload-artifact@") && step.includes("-logs-"));
+    expect(collect).toMatch(/- if: failure\(\) \|\| cancelled\(\)\n/);
+    expect(upload).toMatch(/- if: failure\(\) \|\| cancelled\(\)\n/);
+  });
+});

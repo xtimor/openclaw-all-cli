@@ -379,8 +379,62 @@ family = "backend-registration"
 tier = "gateway"
 fixed = true
 tests = [
-  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: the Gateway and plugins inspect --runtime show no missing-modelProvider warning, and a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: the installed plugin's backend keeps cursor-cli in the model picker; from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning, below it the warning stays (#118); a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
   { file = "test/backend.test.ts", name = "names its own provider as the canonical model provider only on a host that keeps that binding out of its runtime aliases (bug 37)", tier = "unit", reproduces = false },
   { file = "test/backend.test.ts", name = "registers the backend with modelProvider by the host's runtime version (bug 37)", tier = "unit", reproduces = false },
+  { file = "test/host-contract.test.ts", name = "leaves the cursor-cli models visible in the host's model picker with the backend built for this host's version (bug 37)", tier = "unit", reproduces = false },
+]
+
+# Release dry run 46260369274, red only on OpenClaw 2026.10.34 (extended-stable). With no working login the plugin's
+# catalog offered `cursor-cli/auto` as an unavailable placeholder; 2026.10.3 hid it, newer hosts (the rule is in the code
+# of 2026.10.10, 2026.10.34 and 2026.11.13) list a catalog row they have no auth for when it is the configured model, and
+# count it on the provider card. The catalog now offers no row when the CLI answers with no login; a probe with no answer
+# in time keeps Auto (backlog 45). The same bug as #98, come back on a new host.
+[[bug]]
+issue = 116
+title = "A CURSOR_API_KEY cursor-agent refuses still lists cursor-cli/auto in the Gateway's models.list on OpenClaw 2026.10.34"
+family = "auth-status"
+tier = "gateway"
+fixed = true
+tests = [
+  { file = "test/regression/gateway/auth-setup.regression.test.ts", name = "#98: a CURSOR_API_KEY that cursor-agent refuses is no login on any Gateway surface", tier = "gateway", reproduces = true },
+  { file = "test/backend.test.ts", name = "offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 117
+title = "A degraded cursor-agent status with no key still lists cursor-cli/auto in the Gateway's models.list on OpenClaw 2026.10.34"
+family = "auth-status"
+tier = "gateway"
+fixed = true
+tests = [
+  { file = "test/regression/gateway/auth-setup.regression.test.ts", name = "#98: a degraded `status` (Logged in, unable to fetch user details) with no key is no login on any Gateway surface", tier = "gateway", reproduces = true },
+  { file = "test/backend.test.ts", name = "offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 119
+title = "With a refused CURSOR_API_KEY the cursor-cli provider card counts a model on OpenClaw 2026.10.34"
+family = "auth-status"
+tier = "ui"
+fixed = true
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#98: a key cursor-agent refuses is reported invalid in Connect provider and not saved, and the card does not show the provider as signed in", tier = "ui", reproduces = true },
+  { file = "test/backend.test.ts", name = "offers no model, and does not start Cursor, without a login or API key (issues #116, #117, #119)", tier = "unit", reproduces = false },
+]
+
+# Release dry run 46260369274: the bug 37 scenario was red on OpenClaw 2026.10.34 (extended-stable), which has the
+# missing-modelProvider check but not 2026.11.5's self-binding filter, so the field would hide the cursor-cli models from
+# the model picker. Owner decision (2026-12-01): keep the warning on 2026.10.x and leave modelProvider out there. Closed
+# with no plugin change: the scenario splits at OWN_MODEL_PROVIDER_FROM (backlog 46) and pins the warning below it (where
+# the host has the check), and on every version that the installed plugin's backend keeps cursor-cli in the model picker.
+[[bug]]
+issue = 118
+title = "The bug 37 scenario requires no missing-modelProvider warning on OpenClaw 2026.10.34, where leaving the field out is the owner's choice"
+family = "backend-registration"
+tier = "gateway"
+fixed = false
+tests = [
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: the installed plugin's backend keeps cursor-cli in the model picker; from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning, below it the warning stays (#118); a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
   { file = "test/host-contract.test.ts", name = "leaves the cursor-cli models visible in the host's model picker with the backend built for this host's version (bug 37)", tier = "unit", reproduces = false },
 ]

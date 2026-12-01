@@ -14,10 +14,11 @@
 # fails first, before any install, without it; only the live tests, the token reader and the result writer get it,
 # never npm, the OpenClaw install or the build): the same setup, then the pinned cursor-agent behind a turn meter and
 # test/live (real Cursor turns, each test up to 3 tries), stopping new turns at --turn-cap (default LIVE_TURN_CAP or
-# 400); its result adds tries, turns and Cursor tokens. Everything lives under .regression/ (gitignored); .spike/ and
-# ~/.openclaw are never read or written. --tgz installs that packed plugin instead of building and packing (it becomes
-# the one tarball in .regression/pack, where the update scenario finds it);
-# --result writes a JSON summary (version, sha256, passed|failed|error, seconds, failing tests) for CI.
+# 400); its result adds tries, turns and Cursor tokens. The tests stop, failed, at LIVE_BUDGET_MINUTES (105) or when
+# Vitest has not exited LIVE_EXIT_GRACE_SECONDS (120) after the run ended. Everything lives under .regression/
+# (gitignored); .spike/ and ~/.openclaw are never read or written. --tgz installs that packed plugin instead of building
+# and packing (it becomes the one tarball in .regression/pack, where the update scenario finds it); --result writes a
+# JSON summary (version, sha256, passed|failed|error, seconds, failing tests) for CI.
 # resolve: prints the requested versions as JSON, resolved by the same rules and grouped by version, e.g.
 # [{"version":"2026.10.3","requests":["min"]},{"version":"2026.11.10","requests":["latest","beta"]}].
 set -euo pipefail
@@ -27,7 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CALLER_DIR="$PWD"
 cd "$ROOT"
 usage() {
-  sed -n '2,22p' "${BASH_SOURCE[0]}" >&2
+  sed -n '2,23p' "${BASH_SOURCE[0]}" >&2
   exit 2
 }
 
@@ -86,6 +87,13 @@ fi
 
 if ! [[ "$TURN_CAP" =~ ^[1-9][0-9]*$ ]]; then
   echo "--turn-cap: not a positive whole number: '$TURN_CAP'" >&2
+  exit 2
+fi
+# live: the tests' time budget and how long Vitest may take to exit after the run ended (see the live tier below).
+BUDGET_MINUTES="${LIVE_BUDGET_MINUTES:-105}"
+EXIT_GRACE="${LIVE_EXIT_GRACE_SECONDS:-120}"
+if ! [[ "$BUDGET_MINUTES" =~ ^[1-9][0-9]*$ ]] || ! [[ "$EXIT_GRACE" =~ ^[1-9][0-9]*$ ]]; then
+  echo "LIVE_BUDGET_MINUTES and LIVE_EXIT_GRACE_SECONDS must be positive whole numbers: '$BUDGET_MINUTES', '$EXIT_GRACE'" >&2
   exit 2
 fi
 
@@ -301,7 +309,19 @@ if [ "$tier" = live ]; then
   # LIVE_TESTS narrows the run to some files (a local check); the release and CI run all of test/live.
   # `test/live/`, with the slash: a bare `test/live` filter also matches test/live-tier.test.ts.
   read -r -a live_tests <<<"${LIVE_TESTS:-test/live/}"
-  CURSOR_API_KEY="$LIVE_KEY" OAC_LIVE_TRIES_FILE="$TRIES_FILE" OPENCLAW_ALL_CLI_LIVE=1 npx vitest run "${reporters[@]}" --reporter=./test/live/tries-reporter.ts "${live_tests[@]}" || status=$?
+  # Bounded (backlog 48, scripts/run-bounded.sh): Vitest is stopped, with every process it started, when it has not
+  # exited LIVE_EXIT_GRACE_SECONDS after the tries reporter (the last reporter at the run's end) wrote the tries file, or
+  # still runs LIVE_BUDGET_MINUTES after it started; the result is then failed with the reason. So the result is
+  # written before the job's `timeout-minutes`, also when a process a test left behind keeps Vitest from closing a worker
+  # (release dry run 46632584605 hung 29 minutes there). Whatever the run left running is stopped in any case.
+  STOPPED_FILE="$LIVE_DIR/stopped.txt"
+  CURSOR_API_KEY="$LIVE_KEY" OAC_LIVE_TRIES_FILE="$TRIES_FILE" OPENCLAW_ALL_CLI_LIVE=1 \
+    "$ROOT/scripts/run-bounded.sh" "$((BUDGET_MINUTES * 60))" "$EXIT_GRACE" "$TRIES_FILE" "$STOPPED_FILE" -- \
+    npx vitest run "${reporters[@]}" --reporter=./test/live/tries-reporter.ts "${live_tests[@]}" || status=$?
+  if [ -s "$STOPPED_FILE" ]; then
+    LIVE_ARGS+=(--stopped "live tier: Vitest $(head -n 1 "$STOPPED_FILE")")
+    [ "$status" -ne 0 ] || status=1
+  fi
   # A refused turn fails the run even when every test that saw it passed.
   if grep -q '"kind":"refused"' "$TURN_LOG"; then
     echo "Turn cap $TURN_CAP reached: $(grep -c '"kind":"refused"' "$TURN_LOG") turns were refused" >&2

@@ -240,10 +240,10 @@ describe("probes and quota read the profile's key (plan 27)", () => {
     await envOnly.catalog!.run({ config: {}, env: { PATH: "/bin", CURSOR_API_KEY: "gateway-key" }, agentDir });
     expect(listed.at(-1)).not.toHaveProperty("isolateKey");
     expect(seen.at(-1)?.XDG_CONFIG_HOME).toBeUndefined();
-    // Without any key: the default model only, as before.
+    // Without any key (and no login): no model at all (issues #116, #117, #119).
     const bare = createSyntheticAuthProvider(spy, catalog as never, { readKey: store().readKey });
     const fallback = await bare.catalog!.run({ config: {}, env: { PATH: "/bin" } });
-    expect(fallback?.provider.models.map((model: { id: string }) => model.id)).toEqual(["auto"]);
+    expect(fallback?.provider.models.map((model: { id: string }) => model.id)).toEqual([]);
     // The native-login probe counts the stored key too, isolated in the temp folder (no agent there).
     expect(await provider.prepareSyntheticAuth({ config, provider: "cursor-cli", env: { PATH: "/bin" } })).toMatchObject({ mode: "oauth" });
     expect(cacheDirs.at(-1)?.startsWith(join(tmpdir(), "oac-key-cache-"))).toBe(true);

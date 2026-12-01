@@ -1,11 +1,10 @@
-import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { FAKE_CURSOR_AGENT, MOCK_API_SCRIPT } from "../fixtures/paths.ts";
-import { ISOLATED_CONFIG_PATH, ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, hostRunScratch, openclaw, startGateway, type TestGateway } from "./harness.ts";
+import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
+import { ISOLATED_CONFIG_PATH, ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, hostRunScratch, openclaw, startGateway, startMockApi, type MockApi, type TestGateway } from "./harness.ts";
 import { randomWord, wordPng } from "./png-word.ts";
 
 const PORT = 18_941;
@@ -26,7 +25,7 @@ describeLive("images and compaction (P13, P14)", () => {
   const requestLog = join(root, "mock-requests.jsonl");
   const acpSessions = join(ISOLATED_STATE_DIR, "agents", agent, "agent", "openclaw-all-cli", "cursor-cli", "acp-sessions");
   let gateway: TestGateway | undefined;
-  let mock: ChildProcess | undefined;
+  let mock: MockApi | undefined;
   let priorPrimary: string | undefined;
   let compactionKeys: string[] | undefined;
   let mockConfigured = false;
@@ -53,7 +52,7 @@ describeLive("images and compaction (P13, P14)", () => {
       else openclaw(["config", "unset", "agents.defaults.model.primary"]);
     }
     openclaw(["agents", "delete", agent, "--force"]);
-    mock?.kill("SIGTERM");
+    await mock?.stop();
     rmSync(root, { recursive: true, force: true });
   }, 180_000);
 
@@ -198,44 +197,46 @@ describeLive("images and compaction (P13, P14)", () => {
 
   it("compacts with an API model, opens a fresh Cursor chat, and keeps the fact (e)", async () => {
     const fact = `KW-${stamp}`;
-    // The mock API answers every request with a fixed reply: as the compaction model its reply is the summary.
-    mock = spawn(process.execPath, [MOCK_API_SCRIPT, requestLog], {
-      stdio: ["ignore", "pipe", "inherit"],
-      env: { ...process.env, MOCK_API_REPLY: `Summary of the conversation: the user asked to remember the code word ${fact}.` },
-    });
-    const port = await new Promise<number>((resolve, reject) => {
-      mock!.once("error", reject);
-      mock!.stdout!.on("data", (chunk: Buffer) => {
-        const match = /listening (\d+)/.exec(chunk.toString("utf8"));
-        if (match) resolve(Number(match[1]));
-      });
-    });
-    const provider = JSON.stringify({ baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "sk-mock", models: [{ id: "echo", name: "echo" }] });
-    const prior = openclaw(["config", "get", "agents.defaults.model.primary", "--json"]);
-    priorPrimary = prior.status === 0 && prior.stdout.trim().startsWith('"') ? (JSON.parse(prior.stdout.trim()) as string) : undefined;
-    compactionKeys = authoredCompactionKeys();
-    mockConfigured = true;
-    expect(openclaw(["config", "set", "models.providers.mockapi", provider, "--strict-json"]).status).toBe(0);
-    expect(openclaw(["config", "set", "agents.defaults.compaction.model", "mockapi/echo"]).status).toBe(0);
-    // The plugin loads at Gateway start only when the config names it as the default model.
-    expect(openclaw(["config", "set", "agents.defaults.model.primary", "cursor-cli/auto"]).status).toBe(0);
-    gateway = await startGateway(PORT);
+    try {
+      // The mock API answers every request with a fixed reply: as the compaction model its reply is the summary.
+      mock = await startMockApi(requestLog, { MOCK_API_REPLY: `Summary of the conversation: the user asked to remember the code word ${fact}.` });
+      const provider = JSON.stringify({ baseUrl: `http://127.0.0.1:${mock.port}/v1`, api: "openai-completions", apiKey: "sk-mock", models: [{ id: "echo", name: "echo" }] });
+      // What the config held before the first try: a retry must not take the first try's values for the user's.
+      if (!mockConfigured) {
+        const prior = openclaw(["config", "get", "agents.defaults.model.primary", "--json"]);
+        priorPrimary = prior.status === 0 && prior.stdout.trim().startsWith('"') ? (JSON.parse(prior.stdout.trim()) as string) : undefined;
+        compactionKeys = authoredCompactionKeys();
+        mockConfigured = true;
+      }
+      expect(openclaw(["config", "set", "models.providers.mockapi", provider, "--strict-json"]).status).toBe(0);
+      expect(openclaw(["config", "set", "agents.defaults.compaction.model", "mockapi/echo"]).status).toBe(0);
+      // The plugin loads at Gateway start only when the config names it as the default model.
+      expect(openclaw(["config", "set", "agents.defaults.model.primary", "cursor-cli/auto"]).status).toBe(0);
+      gateway = await startGateway(PORT);
 
-    const id = `live-images-compact-${stamp}`;
-    const viaGateway = (message: string) =>
-      parse(openclaw(["agent", "--agent", agent, "--model", "cursor-cli/auto", "--session-id", id, "--message", message, "--json"], { env: gateway!.env, timeoutMs: 280_000 }));
-    const first = viaGateway(`Remember the code word ${fact}. Reply ok.`);
-    expect(first.status, first.raw).toBe(0);
+      const id = `live-images-compact-${Date.now()}`;
+      const viaGateway = (message: string) =>
+        parse(openclaw(["agent", "--agent", agent, "--model", "cursor-cli/auto", "--session-id", id, "--message", message, "--json"], { env: gateway!.env, timeoutMs: 280_000 }));
+      const first = viaGateway(`Remember the code word ${fact}. Reply ok.`);
+      expect(first.status, first.raw).toBe(0);
 
-    const compact = openclaw(["sessions", "compact", `agent:${agent}:explicit:${id}`, "--json"], { env: gateway.env, timeoutMs: 120_000 });
-    expect(compact.status, compact.stdout + compact.stderr).toBe(0);
-    expect(JSON.parse(compact.stdout.slice(compact.stdout.indexOf("{")))).toMatchObject({ compacted: true });
+      const compact = openclaw(["sessions", "compact", `agent:${agent}:explicit:${id}`, "--json"], { env: gateway.env, timeoutMs: 120_000 });
+      expect(compact.status, compact.stdout + compact.stderr).toBe(0);
+      expect(JSON.parse(compact.stdout.slice(compact.stdout.indexOf("{")))).toMatchObject({ compacted: true });
 
-    const chatsBefore = new Set(existsSync(acpSessions) ? readdirSync(acpSessions) : []);
-    const second = viaGateway("What code word did I ask you to remember? Reply with it only.");
-    expect(second.status, second.raw).toBe(0);
-    expect(second.reply).toContain(fact);
-    const added = readdirSync(acpSessions).filter((name) => !chatsBefore.has(name));
-    expect(added, `new chat dirs: ${JSON.stringify(added)}`).toHaveLength(1);
+      const chatsBefore = new Set(existsSync(acpSessions) ? readdirSync(acpSessions) : []);
+      const second = viaGateway("What code word did I ask you to remember? Reply with it only.");
+      expect(second.status, second.raw).toBe(0);
+      expect(second.reply).toContain(fact);
+      const added = readdirSync(acpSessions).filter((name) => !chatsBefore.has(name));
+      expect(added, `new chat dirs: ${JSON.stringify(added)}`).toHaveLength(1);
+    } finally {
+      // Each try stops its own Gateway and mock, pass or fail: a retry starts new ones on the same port, and a Gateway
+      // left running owns the state root, so every later `agent --local` is refused on OpenClaw 2026.11 (backlog 47).
+      await gateway?.stop();
+      gateway = undefined;
+      await mock?.stop();
+      mock = undefined;
+    }
   }, LIVE_TIMEOUT_MS * 3);
 });
