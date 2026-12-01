@@ -1,0 +1,62 @@
+---
+title: 'The regression trust check needs GraphQL, which agent sessions cannot use'
+type: 'bugfix'
+ticket: '43'
+created: '2026-12-01'
+status: in-review
+baseline_revision: 'f3f4bf1748742b7d43105957c1366627b9e723cf'
+route: 'oneshot'
+route_source: 'coordinator'
+risk: 'low'
+review: 'quick'
+review_source: 'coordinator'
+lenses_ran: []
+review_loop_iteration: 0
+followup_review_recommended: false
+context: []
+warnings: []
+deferred: ['an issues: edited trigger in issue-flow.yml that ends the regression shortcut when a source:regression issue body changes (a REST-visible unlabeled event); not needed for this fix, see Implementation Notes']
+---
+
+<intent-contract>
+
+## Intent
+
+**Problem:** The trust check of a regression issue (`docs/agents/implement.md` "Regression issues" item 1) reads `lastEditedAt` through `gh api graphql` and item 1.5 requires it `null`. Agent sessions refuse GitHub GraphQL ("GitHub GraphQL is not available from Claude Code sessions"), so no regression issue is ever trusted: #116 to #119, filed by release run 46260369274, were triaged as ordinary issues and wait for the owner's approval, against the owner's rule (2026-11-28) that regression findings go straight to work. The rework rule has the same flaw: an owner comment edited before the `status:rework` click needs GraphQL's `editor`, so in a session every edited owner comment silently becomes data.
+
+**Approach:** Make both checks REST-only. Drop item 1.5 with the reason written next to the four remaining items (unchanged). Judge an edited owner comment in a rework round by REST times only (`updated_at` before the click's `created_at`), and never drop one silently. Generalise `docs/agents/identity.md` item 4 to "read by REST": GraphQL and the `gh` commands that use it fail in sessions. Replace the one other agent-run command that may use GraphQL (`gh release view` in `docs/release.md`). Pin all of it in `test/agent-flow-docs.test.ts`.
+
+</intent-contract>
+
+## Boundaries & Constraints
+
+**Always:** Trust items 1.1 to 1.4, the reproduction, the scope rules (strict tier, file and version checks), the ledger entry and `Batch merge` stay as they are. An edit at or after the rework click never counts.
+
+**Never:** Change scripts or workflows (scripts that run in GitHub Actions with their own token, such as `scripts/agent-write.mjs` `pr_ready`, keep their GraphQL). Relabel #116 to #119 (the owner's or coordinator's call).
+
+## Implementation Notes
+
+Oneshot: doc rules, their pins, and records; no plugin, script or workflow code.
+
+- Decision: trust item 1.5 (body unedited) is dropped with no stand-in. REST records no body edit: the documented REST issue object has no last-edited field and the events and timeline APIs have no body-edit event (title edits are `renamed`; body edit history is GraphQL's `lastEditedAt`/`userContentEdits` and the `issues.edited` webhook) (from the API's documentation; not probed with a live call, since this fix touches no GitHub state), and `updated_at` also moves on every label and comment (the release loop comments on its own issue every run), so it cannot stand in. The check is not needed: (a) only a writer of the repository (the owner), or a workflow a writer runs, can edit the body of an issue `github-actions[bot]` opened; the relay (`scripts/agent-write.mjs`) has no operation that edits an issue body (`edit_comment` edits only the app's own comments); (b) the body is data, and only its first line (bound to the run by items 1.2 and 1.3: the run's path, branch, event, commit on `main`, and the first attempt's time window), the tier and file (exact words, the file must exist in the tier's folder) and the version (digits and dots, optional `-beta.N`) are used; (c) so an edit can at most point a trusted issue at another existing scenario or version, which must then be red on the branch before anything is built, and is fixed through the normal batch with its reproduction test and green checks. A writer can already push branches and dispatch workflows, so the edit adds no power.
+- Decision: in a rework round an owner comment edited after creation (`updated_at` != `created_at`) counts only when its REST `updated_at` is strictly earlier than the `created_at` of the latest own-click `labeled status:rework` event; an edit at or after the click is data, whoever made it. There is no editor check: REST names no editor of a comment. The owner's own click after the edit adopts the comment as it then stood; only the owner (or something acting with the owner's login, which the GraphQL editor showed as the owner too), another writer, or a workflow a writer runs can edit an owner's comment, and the relay edits only the app's own comments. Kept strict: an edited comment the agent treats as data is named in its answer (or in the `status:blocked` comment when nothing else is left), with a request to post the change as a new comment, so nothing is dropped silently. Rejected: all edited owner comments as data (stricter, but it would ignore the owner's own typo fixes made before the click, which their click adopted); `updated_at` alone without the click (would let an edit after the click count).
+- Considered and deferred: `issue-flow.yml` could listen to `issues: edited` and end the shortcut when a `source:regression` issue's body changes (the label removal is a REST-visible event the trust check already reads). It would cover edits by people and apps, not by a workflow's `GITHUB_TOKEN` (those start no workflow), it is a script and workflow change, and decision 1 shows the risk it closes is a writer's, who has more direct means. Recorded in `deferred`.
+- Grep of `docs/`, `scripts/`, `.github/`, `AGENTS.md`, `MEMORY.md` for `gh api graphql`, `lastEditedAt`, `gh pr`, `gh issue`, `gh repo view`, `gh search`, `gh release list|view`, `gh label list`: agent-run instructions that needed GraphQL were the two in `implement.md` (trust item 1 and rework item 2). `docs/release.md` For agents step 3 used `gh release view --json body,publishedAt`, which may use GraphQL in current `gh`; it is now `gh api repos/xtimor/openclaw-all-cli/releases/tags/vA.B.C --jq '[.published_at, .body]'`. `identity.md` item 4 named `gh pr view`/`gh issue view` as what not to use; it now says all GraphQL fails in sessions and drops "Other reads may use any tool". `implement.md` "Do not ... run `gh pr merge`" is a prohibition and stays. `gh run list|view|watch|download` and `gh workflow run` (release loop, relay) are REST. `docs/issues.md` `gh issue create` is for people filing issues, not an agent step. Scripts with GraphQL (`agent-write.mjs` `markPullRequestReadyForReview`, `batch-merge.mjs`, `upstream-*.mjs` client config) run in GitHub Actions with their own token: unchanged. `docs/agents/triage.md` points at implement.md item 1 for the check and states no GraphQL of its own: unchanged, consistent.
+- `docs/issues.md`: the regression paragraph no longer says "whose body nobody edited"; the rework paragraph says an edit made at or after the click is ignored and the agent says so.
+- Records: dated "Superseded (backlog 43)" notes in the ticket 11 plan (`story-regression-findings-go-straight-to-work-plan.md`) and the ticket 3.28 plan (`story-status-rework-...-plan.md`); `MEMORY.md` entries "Regression findings go straight to work" and "`status:rework` (ticket 3.28)".
+- Tests (`test/agent-flow-docs.test.ts`): the rework pin now requires the REST-time rule, "Never drop an edited owner comment silently", and no `gh api graphql`/`editor { login }`; a new describe pins that no agent doc (and `docs/issues.md`) names `gh api graphql`, `lastEditedAt` or `editor { login }` outside identity.md's REST rule, that no agent doc runs a GraphQL `gh` command except the `gh pr merge` prohibition, and that the trust check is REST-only, keeps items 1 to 4, has no item 5, and says why the body-edit check is gone.
+- No CHANGELOG line: agent docs only (docs/agents/implement.md "Changelog").
+- Live check: not run (no plugin code).
+
+## Verification
+
+**Commands:**
+- `npx vitest run test/agent-flow-docs.test.ts` -- expected: green
+- `scripts/ci-check.sh` -- expected: green
+- `grep -rn 'gh api graphql\|lastEditedAt' docs/` -- expected: only identity.md's REST rule
+
+**Results (2026-12-01, this worktree):**
+- `npx vitest run test/agent-flow-docs.test.ts`: 59 passed (3 new tests in the REST-only describe, the rework pin rewritten). Before the doc fixes the new tests failed on implement.md's `gh api graphql` and on the `gh pr merge` prohibition (now allowed by name).
+- `scripts/ci-check.sh` green (Node 24.22.0 and OpenClaw 2026.10.3 in `.spike/`, `npm ci`, plan gate "no plan became finished", typecheck, `npm test` 79 files passed and 35 skipped, 2366 tests passed and 115 skipped, build, package allowlist 4 passed, `npm pack --dry-run`, install smoke `status=loaded`).
+- `grep -rn 'gh api graphql\|lastEditedAt' docs/`: only identity.md item 4 (the rule that says it fails).
+- Not run: a real agent session applying the new trust check to a regression issue (needs a scheduled run; #116 to #119 are in triage now).
