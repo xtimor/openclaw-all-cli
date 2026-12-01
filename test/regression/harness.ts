@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -63,9 +63,12 @@ export function openclawVersion(): [number, number, number] {
 }
 
 /**
- * Whether this OpenClaw runs the plugin's provider catalog offline. 2026.10.x does (its `models.list` lists the cursor-cli rows
- * the plugin returns); 2026.11.x takes its catalog from catalog.openclaw.ai, lists no model at all offline, and never calls
- * the plugin's catalog, so nothing that only the catalog shows can be checked there.
+ * Whether the older catalog checks gated on it run on this version: true before 2026.11. Every version runs the
+ * plugin's catalog offline now: 2026.10.x through the provider-catalog entry, 2026.11.x through the runtime provider
+ * (before the plugin's fix for #123 that provider had no catalog, and 2026.11.x listed no cursor-cli model). The
+ * `useRegressionGateway` files require the listing on every version (the `#123` scenario and #12/#46 among them). The
+ * checks still gated on this (auth-setup's Test connection and #98, managed-cli, update-path, the UI tier) were
+ * written for 2026.10.x and stay 2026.10-only until each is shown to hold on 2026.11.
  */
 export function runsOfflineCatalog(): boolean {
   const [year, month] = openclawVersion();
@@ -125,6 +128,33 @@ export function readFakeLog(file: string): FakeLogEntry[] {
     .split("\n")
     .filter((line) => line.trim().length > 0)
     .map((line) => JSON.parse(line) as FakeLogEntry);
+}
+
+/**
+ * The pids of the plugin's model listings in a fake log, told apart by where they run: a listing opens its throwaway
+ * session in the Gateway's temp dir (`cwd: tmpdir()` in `listModels`, src/adapters/cursor/index.ts), a chat in its
+ * workspace. OpenClaw 2026.11 runs the provider catalog, so a Gateway lists the models on its own schedule (a
+ * `models.list` refresh, a run's model resolution) beside the turns a scenario runs. `listingCwd` is that Gateway's
+ * temp dir: the test's own unless the Gateway got another TMPDIR.
+ */
+export function listingPids(lines: readonly FakeLogEntry[], listingCwd: string = tmpdir()): Set<number> {
+  const cwds = new Set([listingCwd, realpathOr(listingCwd)]);
+  const pids = new Set<number>();
+  for (const line of lines) {
+    if (line.method !== "session/new" || line.pid === undefined) continue;
+    const cwd = (line.params as { cwd?: unknown } | undefined)?.cwd;
+    if (typeof cwd === "string" && (cwds.has(cwd) || cwds.has(realpathOr(cwd)))) pids.add(line.pid);
+  }
+  return pids;
+}
+
+/** `path` with its links resolved, or as given when it cannot be resolved. */
+function realpathOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 /** The text of a logged `session/prompt` (its text blocks, joined as the fake joins them). */
@@ -353,6 +383,36 @@ export async function waitCatalog(port: number, holds: (ids: string[]) => boolea
   return last;
 }
 
+/** A cursor-cli row of the Gateway's `models.list`, the fields the scenarios read. */
+export type CursorRow = { id?: string; provider?: string; contextWindow?: number; available?: boolean; unavailableReason?: string };
+
+/**
+ * The Gateway's cursor-cli rows from `models.list` with `refresh: true`, asked every 2 s until `holds` is true of their
+ * IDs; returns those rows. Throws when `timeoutMs` passes first, naming the last rows and the last failed call's error.
+ * OpenClaw 2026.11 keeps the prepared model catalog in its state database and serves it at the next start, so a plain
+ * read right after a start can show the rows an earlier Gateway on the same state listed (another scenario file's fake,
+ * seen on 2026.11.13); `refresh` runs the provider catalogs again, the plugin's listing of this file's fake among them.
+ */
+export async function refreshedCursorRows(port: number, holds: (ids: string[]) => boolean, timeoutMs = 60_000): Promise<CursorRow[]> {
+  let rows: CursorRow[] = [];
+  let lastError: string | undefined;
+  const read = () => {
+    try {
+      const listed = gatewayCall(port, "models.list", { refresh: true }, 30_000) as { models?: CursorRow[] };
+      rows = (listed.models ?? []).filter((row) => row.provider === "cursor-cli");
+    } catch (error) {
+      rows = [];
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    return holds(rows.map((row) => String(row.id)));
+  };
+  if (await waitFor(read, timeoutMs, 2_000)) return rows;
+  throw new Error(
+    `The Gateway on port ${port} did not list the expected cursor-cli rows in ${timeoutMs} ms (models.list with refresh). ` +
+      `Last rows: ${JSON.stringify(rows.map((row) => row.id))}. Last failed call: ${lastError ?? "none"}`,
+  );
+}
+
 /** The whole of a `startRegressionGateway` call (health, catalog and startup waits): see its Budget note. */
 export const GATEWAY_START_BUDGET_MS = 180_000;
 
@@ -368,13 +428,15 @@ const CATALOG_FETCH_FAILED = "remote model catalog refresh failed";
  * plugin rows. Throws (after stopping the Gateway) when other providers are listed but cursor-cli never is, or
  * when `models.list` keeps failing.
  *
- * An OpenClaw whose successful `models.list` calls list no model at all for `emptyMs` (default 30 s) cannot show
- * readiness this way: the wait then ends with `catalog: "empty"` and the turns themselves are the check. That is
- * OpenClaw 2026.11+ where catalog.openclaw.ai cannot be reached: its catalog comes from there, so the list stays empty
- * for every provider however long the wait. The wait ends after 5 s instead only when the Gateway itself reports that
- * cause (its log line `remote model catalog refresh failed`, read from `logFile` or from a log the start keeps itself)
- * on a version that does not run the catalog offline: 2026.10.x logs that line too, but lists the plugin's rows about
- * 12 s after the port opens. A caller's own `emptyMs` is used as given. Then (and with `waitForCatalog: false` too) it
+ * Unless `requireCatalog`, an OpenClaw whose successful `models.list` calls list no model at all for `emptyMs` (default
+ * 30 s) ends the wait with `catalog: "empty"`, and the turns themselves are the check. On 2026.11+ offline that is a
+ * Gateway whose plugin lists no row (no login, a refused key): the other providers' catalog comes from
+ * catalog.openclaw.ai, so nothing else is listed. (Before the plugin's fix for #123 it was every 2026.11 Gateway: the
+ * host dropped the plugin's provider for having no catalog hook.) On 2026.11+ (`runsOfflineCatalog()` false) the wait
+ * ends after 5 s instead once the Gateway itself logs `remote model catalog refresh failed` (read from `logFile` or from a log the start keeps itself); 2026.10.x logs that line too, but lists the
+ * plugin's rows about 12 s after the port opens. A caller's own `emptyMs` is used as given. On 2026.11 a cursor-cli row
+ * can be one an earlier Gateway on the same state stored, so the wait can end before this Gateway's listing; a check of
+ * the rows reads `refreshedCursorRows`. Then (and with `waitForCatalog: false` too) it
  * waits until the Gateway has started its sidecars (`waitStartupSidecars`), so the first turn is not refused as sent
  * during startup.
  *
@@ -397,8 +459,9 @@ export async function startRegressionGateway(
     logFile?: string;
     waitForCatalog?: boolean;
     /**
-     * The caller's checks need the catalog's cursor-cli rows (pass `runsOfflineCatalog()`, the version decides, not what the
-     * start saw): no empty list ends the wait, and a start that never lists cursor-cli throws instead of ending `empty`.
+     * The caller's checks need the catalog's cursor-cli rows (the caller decides, not what the start saw; the
+     * `useRegressionGateway` files always, the gated files `runsOfflineCatalog()`): no empty list ends the wait, and a
+     * start that never lists cursor-cli throws instead of ending `empty`.
      */
     requireCatalog?: boolean;
     onStarted?: (stop: () => Promise<void>) => void;
@@ -473,7 +536,7 @@ export async function startRegressionGateway(
     }
     if (catalog === undefined) {
       if (requireCatalog && !sawModels && lastError === undefined) {
-        throw new Error(`OpenClaw ${process.env.OPENCLAW_VERSION} runs the catalog offline, but the Gateway on port ${port} listed no cursor-cli model in ${timeoutMs} ms.`);
+        throw new Error(`The catalog is required, but the Gateway on port ${port} (OpenClaw ${process.env.OPENCLAW_VERSION}) listed no cursor-cli model in ${timeoutMs} ms.`);
       }
       throw new Error(
         sawModels
@@ -836,9 +899,11 @@ export function useRegressionGateway(
     fake = fakeCommand(root, "cursor-agent", { ...store, ...options.fakeEnv });
     configure({ [CURSOR_COMMAND_KEY]: fake.command, "agents.defaults.model.primary": `cursor-cli/${options.model ?? "auto"}` });
     await options.prepare?.(root);
+    // The file's fake has a working login, so its listing must reach the catalog on every version (#123).
     gateway = await startRegressionGateway(await freePort(), {
       ...(options.logFile ? { logFile: join(root, "gateway.log") } : {}),
       ...(options.gatewayEnv ? { env: options.gatewayEnv(root) } : {}),
+      requireCatalog: true,
       onStarted: (started) => (stop = started),
     });
   }, REGRESSION_TIMEOUT_MS);

@@ -278,10 +278,13 @@ describeLive("a new agent on a Gateway whose model catalog has loaded (P4)", () 
         // A second, unrelated change of the system prompt: OpenClaw drops BOOTSTRAP.md from it when it deletes the file (MEMORY, backlog bug 8).
         rmSync(join(workspace, "BOOTSTRAP.md"), { force: true });
         gateway = await startGateway(18974);
-        // Wait for the plugin's rows: `models.list` shows them once the Gateway's catalog has loaded.
+        // Wait for the plugin's rows: `models.list` shows them once the Gateway's catalog has loaded. The new agent's own
+        // catalog, listed by this Gateway: OpenClaw 2026.11 keeps a catalog per agent and serves the one an earlier Gateway
+        // stored until the provider catalogs run again (`refresh`), so the main agent's rows say nothing about this agent's.
+        const params = JSON.stringify({ agentId: agent, refresh: true });
         const loaded = await waitFor(
           () => {
-            const listed = openclaw(["gateway", "call", "models.list", "--params", "{}", "--port", String(gateway!.port), "--json"], { timeoutMs: 30_000 });
+            const listed = openclaw(["gateway", "call", "models.list", "--params", params, "--port", String(gateway!.port), "--json"], { timeoutMs: 30_000 });
             return listed.status === 0 && /"provider":\s*"cursor-cli"/.test(listed.stdout);
           },
           90_000,

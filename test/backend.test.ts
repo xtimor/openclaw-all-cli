@@ -897,6 +897,63 @@ describe("plugin registration", () => {
     expect(providers).toEqual(["cursor-cli"]);
   });
 
+  it("gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", async () => {
+    // OpenClaw 2026.11 replaces the entry's provider with the runtime registration and drops one without a catalog
+    // (`resolvePluginDiscoveryProvidersRuntime`), so `models.list` listed no cursor-cli model (issues #123-#128).
+    type Result = { provider: { models: Array<{ id: string }> } } | null;
+    const providers: Array<{ id: string; catalog?: { order: string; run: (context: unknown) => Promise<Result> } }> = [];
+    registerAdapters(
+      {
+        pluginConfig: {},
+        registerProvider: (registered: (typeof providers)[number]) => providers.push(registered),
+        logger: { warn: () => {} },
+        registerCliBackend: () => {},
+      } as never,
+      ADAPTERS,
+    );
+    const catalog = providers[0]?.catalog;
+    expect(catalog?.order).toBe((provider[0] as unknown as { catalog: { order: string } }).catalog.order);
+    const config = { plugins: { entries: { "openclaw-all-cli": { config: { "cursor-cli": { command: FAKE_CURSOR_AGENT } } } } } };
+    const result = await catalog!.run({ config, env: fakeEnv(), providerIds: ["cursor-cli"] });
+    expect(result?.provider.models.map((model) => model.id)).toEqual(["auto", "fake-fast", "fake-slow", "twin", "twin-high"]);
+    // Asked only about another provider, it lists nothing.
+    expect(await catalog!.run({ config, env: fakeEnv(), providerIds: ["other-cli"] })).toBeNull();
+  });
+
+  it("serves the runtime provider and the provider-catalog entry from one listing", async () => {
+    // One catalog per adapter (`sharedModelCatalog`): the same cache and in-flight listing for both providers.
+    type Result = { provider: { models: Array<{ id: string }> } } | null;
+    type Catalog = { run: (context: unknown) => Promise<Result> };
+    const providers: Array<{ catalog?: Catalog }> = [];
+    registerAdapters(
+      {
+        pluginConfig: {},
+        registerProvider: (registered: (typeof providers)[number]) => providers.push(registered),
+        logger: { warn: () => {} },
+        registerCliBackend: () => {},
+      } as never,
+      ADAPTERS,
+    );
+    const log = join(mkdtempSync(join(tmpdir(), "oac-shared-catalog-")), "fake.jsonl");
+    const context = {
+      config: { plugins: { entries: { "openclaw-all-cli": { config: { "cursor-cli": { command: FAKE_CURSOR_AGENT } } } } } },
+      env: fakeEnv({ FAKE_CURSOR_LOG: log }),
+      providerIds: ["cursor-cli"],
+    };
+    const entry = (provider[0] as unknown as { catalog: Catalog }).catalog;
+    const [fromRuntime, fromEntry] = await Promise.all([providers[0]!.catalog!.run(context), entry.run(context)]);
+    const ids = ["auto", "fake-fast", "fake-slow", "twin", "twin-high"];
+    expect(fromRuntime?.provider.models.map((model) => model.id)).toEqual(ids);
+    expect(fromEntry?.provider.models.map((model) => model.id)).toEqual(ids);
+    // A later ask of either is served from the same cache.
+    expect((await providers[0]!.catalog!.run(context))?.provider.models.map((model) => model.id)).toEqual(ids);
+    const listings = readFileSync(log, "utf8")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .filter((line) => (JSON.parse(line) as { method?: string }).method === "session/new");
+    expect(listings).toHaveLength(1);
+  });
+
   it("registers the cursor-cli backend exactly once and warns about nothing when the config names another cursor-cli plugin", () => {
     // The host refuses a second `cursor-cli` with `cli backend already registered: cursor-cli (<first owner>)`;
     // the plugin never registers the id twice, so that line always names another plugin (docs/setup.md).

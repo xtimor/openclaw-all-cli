@@ -13,6 +13,7 @@ import {
   finishRegression,
   freePort,
   gatewayLog,
+  listingPids,
   readFakeLog,
   shortId,
   startRegressionGateway,
@@ -86,8 +87,12 @@ describeRegression("Gateway scenarios: a lost Cursor chat (P15)", () => {
 
       const from = readFakeLog(fake!.log).length;
       const next = await turn(key, `say:next-${id}`);
-      const methods = readFakeLog(fake!.log)
-        .slice(from)
+      // The Gateway's model listings (OpenClaw 2026.11 runs the provider catalog) are not processes for the chat: each
+      // opens its throwaway session in the Gateway's temp dir, a chat in its workspace (`listingPids`).
+      const after = readFakeLog(fake!.log).slice(from);
+      const listings = listingPids(after);
+      const methods = after
+        .filter((line) => line.pid === undefined || !listings.has(line.pid))
         .map((line) => `${line.pid} ${String(line.method ?? line.event)}`);
       const log = gatewayLog(gateway!);
       const hostLines = log

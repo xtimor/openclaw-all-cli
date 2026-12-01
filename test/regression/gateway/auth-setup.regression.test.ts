@@ -85,7 +85,7 @@ describeRegression("Gateway scenarios: cursor-cli auth, key setup, and Test conn
   }, 120_000);
 
   const skipReason = () =>
-    `OpenClaw ${process.env.OPENCLAW_VERSION} runs no provider catalog offline (models.list is empty for every provider), so the catalog cannot show cursor-cli's auth and models.probe answers "format" without starting the CLI`;
+    `OpenClaw ${process.env.OPENCLAW_VERSION}: these checks were written for 2026.10.x (runsOfflineCatalog) and are not yet shown to hold on 2026.11, where models.probe answers "format" offline without starting the CLI`;
   /** `models.authStatus`: the cursor-cli entry (profiles the auth store holds for it) and its Connect provider options. */
   const authStatus = () => {
     const status = gatewayCall(gateway!.port, "models.authStatus", {});
