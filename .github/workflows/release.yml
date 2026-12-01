@@ -120,7 +120,7 @@ jobs:
   # The tiers test the prepared tarball (`tgz_artifact`). Only the `live` call has `secrets: inherit` (backlog 44): without
   # it the called live job read an empty CURSOR_API_KEY from its environment `regression` (release dry run 46260369274),
   # while a dispatch of regression.yml itself read the key. `gateway` and `ui` get no secret. Inherit puts the caller's
-  # repository secrets into regression.yml's `secrets` context, but a job reaches a secret only by naming it, and
+  # repository and organization secrets into regression.yml's `secrets` context, but a job reaches a secret only by naming it, and
   # regression.yml names only the secret CURSOR_API_KEY, only in its `live` job (test/release-workflow.test.ts pins both):
   # NPM_TOKEN and CLAWHUB_TOKEN are named in `publish` alone.
   gateway:
