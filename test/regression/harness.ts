@@ -378,10 +378,12 @@ const CATALOG_FETCH_FAILED = "remote model catalog refresh failed";
  * waits until the Gateway has started its sidecars (`waitStartupSidecars`), so the first turn is not refused as sent
  * during startup.
  *
- * Budget: one deadline, `timeoutMs` (default `GATEWAY_START_BUDGET_MS`, 180 s) after the call, for the health wait, the
- * catalog wait and the startup wait together. A wait in progress at the deadline can overrun it by one call (a health
- * or `models.list` call: 15 s at most; a `/readyz` read: 5 s), and a failed start then stops the Gateway (15 s at most),
- * so the start's own error comes within about 210 s: before the 300 s hook (`REGRESSION_TIMEOUT_MS`), with room for
+ * Budget: one deadline, `timeoutMs` (default `GATEWAY_START_BUDGET_MS`, 180 s) after the call, for `startGateway`'s
+ * checks before the spawn (stopping an earlier Gateway this process left on the port: up to 25 s; the busy-port probe:
+ * 2 s), the health wait, the catalog wait and the startup wait together. A wait in progress at the deadline can overrun
+ * it by one call (a health or `models.list` call: 15 s at most; a `/readyz` read: 5 s), and a failed start then stops
+ * the Gateway (up to 25 s when the health wait failed: the plain stop's 15 s, then 10 s after a SIGKILL to its group;
+ * 15 s after a later wait), so the start's own error comes within about 220 s: before the 300 s hook (`REGRESSION_TIMEOUT_MS`), with room for
  * what the hook does before and after it (config writes, `launchBrowser`: 30 s at most). `onStarted` gets the stop
  * function as soon as the Gateway answers, so a caller's `afterAll` can stop it even when a wait is cut short.
  * `waitForCatalog: false` skips the catalog wait (`catalog: "skipped"`), for a Gateway whose config does not make it

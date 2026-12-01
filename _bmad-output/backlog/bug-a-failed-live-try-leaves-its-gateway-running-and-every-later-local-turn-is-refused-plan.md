@@ -46,6 +46,17 @@ Oneshot: test harness and three live files.
 - Not fixed here: (e)'s own failure on 2026.11.x (`owner-plugin-not-activatable` in the host's compaction path); it stays red and needs an upstream issue and a ledger entry (owner).
 - No CHANGELOG line: tests only.
 
+## Review Triage Log
+
+### 2026-12-01 — Quick review (coordinator), patch round 1
+- verdicts: 5 findings — patch 5
+- findings:
+  - `[patch]` `startMockApi`: a failed spawn emits only `error`, never `exit`, so `stop`'s unbounded wait hung and the entry stayed in `running`. Changed: `exited` resolves on `error` too (in `startGateway` as well, where a spawn error also counts as gone and is named in the error), and the mock's wait after SIGKILL is bounded (5 s).
+  - `[patch]` `startGateway`'s health loop read `gone()` right after the synchronous probe (`spawnSync`), before the event loop could deliver the child's exit. Changed: one `setImmediate` turn between the probe and `gone()`.
+  - `[patch]` The `exit` hook's comment claimed to cover a forced stop; Node runs no `exit` handler on SIGTERM or SIGKILL. Changed: `track()` registers, on the first tracked process, an `exit` hook and a SIGTERM handler that kills what is tracked, then re-raises SIGTERM when no other listener handles it; the comment says SIGKILL is covered only by `scripts/run-bounded.sh` (backlog 48).
+  - `[patch]` `describeLive` was cast to `typeof describe` without supporting `.skip`, `.only`, `.each`, options or an async factory. Changed: typed `(name: string, factory: () => void) => void`; every call site already uses that form.
+  - `[patch]` Stale timings in `startRegressionGateway`'s budget comment and `startGateway`'s JSDoc. Changed: `startGateway`'s `timeoutMs` deadline now counts from the call, the same-port stop (up to 25 s) and the port probe (2 s) included; both comments give the new figures (a failed start's error within about 220 s, under the 300 s hook).
+
 ## Verification
 
 **Commands:**

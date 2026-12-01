@@ -37,30 +37,53 @@ export async function stopLeftovers(): Promise<string[]> {
   return left.map((item) => item.what);
 }
 
-// A worker that exits with something still running (a crash, a forced stop) takes it along, synchronously.
-process.once("exit", () => {
+/** SIGKILL to everything in `running`, synchronously. */
+const killAllNow = () => {
   for (const item of running) item.killNow();
-});
+};
+
+/**
+ * On SIGTERM (how Vitest's pool ends a worker it gives up on): kill what runs, then let the signal do what it would
+ * have done without this handler; another SIGTERM listener, if one exists, decides instead.
+ */
+const onSigterm = () => {
+  killAllNow();
+  process.off("SIGTERM", onSigterm);
+  if (process.listenerCount("SIGTERM") === 0) process.kill(process.pid, "SIGTERM");
+};
+
+let exitHooks = false;
+
+/**
+ * Adds `item` to `running`, and on the first call hooks the worker's end: a worker that exits normally or on an
+ * uncaught error (`exit`) or is sent SIGTERM kills what is left, synchronously. Node runs no handler on SIGKILL: a
+ * worker killed that way leaves its children to `scripts/run-bounded.sh`, which stops every process of the live run
+ * (backlog 48).
+ */
+function track(item: Running): void {
+  running.add(item);
+  if (exitHooks) return;
+  exitHooks = true;
+  process.once("exit", killAllNow);
+  process.on("SIGTERM", onSigterm);
+}
 
 /**
  * `describe` for a live group, skipped without `OPENCLAW_ALL_CLI_LIVE=1`. It registers one `afterAll` before the
  * group's own hooks, so it runs after them (Vitest runs `afterAll` hooks in reverse order): it stops whatever the group
- * left running (`stopLeftovers`) and names it on stderr.
+ * left running (`stopLeftovers`) and names it on stderr. Only the plain form `describeLive(name, () => { ... })`: no
+ * `.skip`, `.only`, `.each`, options or async factory.
  */
-export const describeLive: typeof describe = LIVE
-  ? ((name: string, factory?: () => void, timeout?: number) =>
-      describe(
-        name,
-        () => {
-          afterAll(async () => {
-            const left = await stopLeftovers();
-            if (left.length > 0) console.warn(`live harness: stopped what "${name}" left running: ${left.join(", ")}`);
-          }, 120_000);
-          factory?.();
-        },
-        timeout,
-      )) as unknown as typeof describe
-  : (describe.skip as typeof describe);
+export const describeLive: (name: string, factory: () => void) => void = LIVE
+  ? (name, factory) =>
+      describe(name, () => {
+        afterAll(async () => {
+          const left = await stopLeftovers();
+          if (left.length > 0) console.warn(`live harness: stopped what "${name}" left running: ${left.join(", ")}`);
+        }, 120_000);
+        factory();
+      })
+  : (name, factory) => describe.skip(name, factory);
 
 const DEV_SCRIPT = fileURLToPath(new URL("../../scripts/dev-openclaw.sh", import.meta.url));
 
@@ -297,11 +320,18 @@ export type TestGateway = {
  * loads at startup only when the config names it, for example as the default model
  * (OpenClaw #148584), so set `agents.defaults.model.primary` first. With `logFile`, the Gateway's
  * stdout and stderr (its console log) are appended to that file; otherwise they are dropped.
+ *
+ * Before it starts one, it stops a Gateway this test process started earlier on the same port and has not stopped (an
+ * earlier try of the same test: up to 25 s, the plain stop's 15 s and 10 s after a SIGKILL to its group), then refuses
+ * a port that still accepts connections (2 s probe). It throws when its Gateway exits, or fails to spawn, before it
+ * answers, and stops it (up to 25 s) when it does not answer by `timeoutMs` (default 120 s, counted from the call,
+ * those checks included; a health call in progress can overrun it by 15 s). Every Gateway it starts is kept for `stopLeftovers` (backlog 47).
  */
 export async function startGateway(
   port: number,
   options: { timeoutMs?: number; env?: Record<string, string>; omitEnv?: string[]; logFile?: string } = {},
 ): Promise<TestGateway> {
+  const deadline = Date.now() + (options.timeoutMs ?? 120_000);
   const env = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(
@@ -324,7 +354,15 @@ export async function startGateway(
   });
   // The child holds its own copy of the descriptor.
   if (log !== undefined) closeSync(log);
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  // A spawn that fails (EAGAIN, ENOENT, ...) emits `error` and never `exit`: it counts as exited.
+  let spawnError: Error | undefined;
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.once("error", (error) => {
+      spawnError = error;
+      resolve();
+    });
+  });
   const stop = async () => {
     if (child.exitCode === null && child.pid) {
       try {
@@ -367,19 +405,20 @@ export async function startGateway(
     },
     killNow: killGroupNow,
   };
-  running.add(entry);
+  track(entry);
   void exited.then(() => running.delete(entry));
-  const gone = () => child.exitCode !== null || child.signalCode !== null;
-  const deadline = Date.now() + (options.timeoutMs ?? 120_000);
+  const gone = () => spawnError !== undefined || child.exitCode !== null || child.signalCode !== null;
   while (Date.now() < deadline && !gone()) {
     const probe = openclaw(["gateway", "call", "health", "--port", String(port), "--json", "--timeout", "5000"], { timeoutMs: 15_000 });
+    // The probe ran synchronously (spawnSync), so an exit during it is not seen yet: let the event loop deliver it.
+    await new Promise((resolve) => setImmediate(resolve));
     // The answer counts only while this Gateway runs: anything else on the port is not it.
     if (probe.status === 0 && !gone()) return { port, env: { OPENCLAW_GATEWAY_PORT: String(port) }, pid: child.pid!, stop, terminate, interrupt, kill };
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
   if (gone()) {
     running.delete(entry);
-    throw new Error(`The isolated Gateway on port ${port} exited (${child.exitCode ?? child.signalCode}) before it answered.`);
+    throw new Error(`The isolated Gateway on port ${port} exited (${spawnError?.message ?? child.exitCode ?? child.signalCode}) before it answered.`);
   }
   await entry.stop();
   throw new Error(`The isolated Gateway did not answer on port ${port}.`);
@@ -405,7 +444,7 @@ function portAnswers(port: number): Promise<boolean> {
 export type MockApi = {
   /** The port the mock listens on (127.0.0.1). */
   port: number;
-  /** SIGTERM, then wait for the exit (5 s at most, then SIGKILL). */
+  /** SIGTERM, then wait for the exit (5 s at most, then SIGKILL and 5 s more). */
   stop(): Promise<void>;
 };
 
@@ -418,7 +457,11 @@ export type MockApi = {
 export async function startMockApi(requestLog: string, env: Record<string, string> = {}): Promise<MockApi> {
   const child = spawn(process.execPath, [MOCK_API_SCRIPT, requestLog], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
   child.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  // A spawn that fails (EAGAIN, EMFILE, ENOENT) emits `error` and never `exit`: it counts as exited.
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.once("error", () => resolve());
+  });
   const killNow = () => {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   };
@@ -428,12 +471,12 @@ export async function startMockApi(requestLog: string, env: Record<string, strin
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
       await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
       killNow();
-      await exited;
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
       running.delete(entry);
     },
     killNow,
   };
-  running.add(entry);
+  track(entry);
   void exited.then(() => running.delete(entry));
   try {
     const port = await new Promise<number>((resolve, reject) => {
