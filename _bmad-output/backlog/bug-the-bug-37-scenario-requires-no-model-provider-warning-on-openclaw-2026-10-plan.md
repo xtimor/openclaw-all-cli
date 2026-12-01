@@ -3,7 +3,7 @@ title: "The bug 37 scenario requires no missing-modelProvider warning on OpenCla
 type: 'bugfix'
 ticket: '46'
 created: '2026-12-01'
-status: in-review
+status: done
 baseline_revision: 'c7baa3cce0d0ebfc7776c7e2faeffdbc42412d3b'
 route: 'oneshot'
 route_source: 'coordinator'

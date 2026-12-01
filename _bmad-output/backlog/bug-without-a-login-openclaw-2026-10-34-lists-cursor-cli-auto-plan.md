@@ -3,7 +3,7 @@ title: "Without a login, OpenClaw 2026.10.34 lists cursor-cli/auto and counts it
 type: 'bugfix'
 ticket: '45'
 created: '2026-12-01'
-status: in-review
+status: done
 baseline_revision: '7855b422828bc9ca14f11c88a035eb7e1a6acdee'
 route: 'oneshot'
 route_source: 'coordinator'
