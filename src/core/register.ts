@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { API_KEY_METHOD_ID } from "./auth-ids.ts";
 import { findAnyStoredKey, settleSharedAuthStore, type FindAnyStoredKey, type SettleOutcome } from "./auth-store.ts";
 import { backendIdFor, buildCliBackend } from "./backend.ts";
-import { closeListings } from "./catalog.ts";
+import { closeListings, sharedModelCatalog } from "./catalog.ts";
 import { RELEASING_REASONS, releaseConversationEverywhere, shareConversationPool } from "./conversation.ts";
 import { buildConfigSchema, capsOf, readBackendConfig, type BackendConfig } from "./config.ts";
 import { withoutKeys } from "./env.ts";
@@ -18,7 +18,7 @@ import { createAuthProvider, type PoolControl } from "./provider-auth.ts";
 import { createStreamHook } from "./stream.ts";
 import type { CliAdapter } from "./ports.ts";
 import type { OpenClawPluginApi } from "./sdk-types.ts";
-import { PLUGIN_ID } from "./synthetic-auth.ts";
+import { PLUGIN_ID, createSyntheticAuthProvider } from "./synthetic-auth.ts";
 
 /**
  * The live pools by backend ID, for the remove method (it closes idle processes and refuses while a
@@ -270,11 +270,20 @@ export function registerAdapters(api: OpenClawPluginApi, adapters: readonly CliA
       // OpenClaw's fallback store for every agent: `OPENCLAW_AGENT_DIR`, else main's directory.
       mainAgentDir: () => process.env.OPENCLAW_AGENT_DIR?.trim() || api.runtime.agent.resolveAgentDir(api.config, "main"),
     };
+    // The account's models, the same catalog hook as the provider-catalog entry's (`provider-discovery.ts`). OpenClaw
+    // 2026.11 (seen on 2026.11.10 and 2026.11.13, `resolvePluginDiscoveryProvidersRuntime`) replaces the entry's provider
+    // with this runtime registration once the plugin is loaded, and drops a provider that has no catalog: without the hook
+    // here `models.list` never lists one of the backend's models and the listing never runs. 2026.10.x keeps the entry's
+    // provider.
+    // The adapter's one catalog (`sharedModelCatalog`), so one listing serves both providers.
+    const catalog = createSyntheticAuthProvider(adapter, sharedModelCatalog(adapter, warn)).catalog;
     // OpenClaw's own runtime (Test connection, skill review, companion "ask") reaches the CLI through the stream hook.
     api.registerProvider({
       ...createAuthProvider(adapter, PLUGIN_ID, authDeps),
       ...createUsageHooks(adapter, PLUGIN_ID, warn),
       ...createStreamHook(adapter, PLUGIN_ID),
+      // The SDK's catalog type wants `maxTokens` on every row; the rows leave limits to the host's defaults, as the entry's do.
+      ...(catalog ? { catalog: catalog as never } : {}),
     });
     if (api.registrationMode === "full") {
       // At Gateway start: a managed CLI whose key was removed (OpenClaw's Remove key) goes now.

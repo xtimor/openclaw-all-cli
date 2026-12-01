@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { cursorAdapter } from "../../src/adapters/cursor/index.ts";
 import { homeDirFor } from "../../src/core/home.ts";
-import { createExecute } from "../../src/core/execute.ts";
+import { HOST_SHELL_ARG, createExecute } from "../../src/core/execute.ts";
 import type { CliAdapter, NormalizedEvent, OpenParams } from "../../src/core/ports.ts";
 import type { ExecuteContext } from "../../src/core/sdk-types.ts";
 import { STUB_TOOL, startStubMcpHost } from "../fixtures/stub-mcp-host.ts";
@@ -47,15 +47,22 @@ describeLive("OpenClaw tools through the per-session MCP proxy (P7)", () => {
       const execute = createExecute(adapter, { home, warn: (message) => console.warn(message) });
       const live = makeLiveSession();
 
-      const hostOne = await startStubMcpHost();
-      const hostTwo = await startStubMcpHost();
+      // Like a default OpenClaw run, the host serves its own `exec` (the marker and the tool in the list), so the CLI runs in
+      // its acting mode. In its read-only mode the model may decline any MCP tool it cannot prove read-only (2 of 3 live
+      // first tries, issue #129): that is the CLI's mode rule, not the proxy this test is about.
+      const hostOne = await startStubMcpHost({ execTool: true });
+      const hostTwo = await startStubMcpHost({ execTool: true });
       let sessionId: string | undefined;
       try {
         const turn = async (n: number, host: typeof hostOne) => {
           const marker = `turn-${n}-marker`;
           const ctx: ExecuteContext = {
             command: process.env.CURSOR_AGENT_BIN ?? cursorAdapter.command,
-            args: [...cursorAdapter.launchArgs, ...hostMcpArgs(writeSettingsFile(root, `settings-${n}`, host.url, `host-token-${n}`, `capture-${n}`))],
+            args: [
+              ...cursorAdapter.launchArgs,
+              ...hostMcpArgs(writeSettingsFile(root, `settings-${n}`, host.url, `host-token-${n}`, `capture-${n}`)),
+              HOST_SHELL_ARG,
+            ],
             cwd: workspace,
             env: liveHostEnv(),
             prompt: `Call the MCP tool ${STUB_TOOL} (server "openclaw") with text "${marker}". Reply with the tool's output only.`,
@@ -79,8 +86,10 @@ describeLive("OpenClaw tools through the per-session MCP proxy (P7)", () => {
           return { marker, reply };
         };
 
+        // The stub's `oac_echo` calls, in order: the host also serves `exec`, which the model may call too.
+        const echoCalls = (host: typeof hostOne) => host.toolCalls().filter((call) => call.rpc?.params?.name === STUB_TOOL);
         const first = await turn(1, hostOne);
-        const calls1 = hostOne.toolCalls();
+        const calls1 = echoCalls(hostOne);
         expect(calls1.length).toBeGreaterThanOrEqual(1);
         expect(calls1[0]!.headers.authorization).toBe("Bearer host-token-1");
         expect(calls1[0]!.headers["x-openclaw-cli-capture-key"]).toBe("capture-1");
@@ -101,7 +110,7 @@ describeLive("OpenClaw tools through the per-session MCP proxy (P7)", () => {
         const second = await turn(2, hostTwo);
         // One warm process served both turns.
         expect(opens).toHaveLength(1);
-        const calls2 = hostOne.toolCalls().slice(calls1.length);
+        const calls2 = echoCalls(hostOne).slice(calls1.length);
         expect(calls2.length).toBeGreaterThanOrEqual(1);
         expect(calls2[0]!.headers.authorization).toBe("Bearer host-token-1");
         expect(calls2[0]!.headers["x-openclaw-cli-capture-key"]).toBe("capture-1");

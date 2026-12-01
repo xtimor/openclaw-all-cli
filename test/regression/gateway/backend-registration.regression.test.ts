@@ -4,7 +4,17 @@ import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { OWN_MODEL_PROVIDER_FROM, namesOwnModelProvider } from "../../../src/core/backend.ts";
 import { openclaw, replyLines, waitFor } from "../../live/harness.ts";
-import { REGRESSION_TIMEOUT_MS, describeRegression, gatewayAgentTurn, gatewayLog, runOutput, shortId, useRegressionGateway } from "../harness.ts";
+import {
+  REGRESSION_TIMEOUT_MS,
+  describeRegression,
+  gatewayAgentTurn,
+  gatewayLog,
+  listingPids,
+  refreshedCursorRows,
+  runOutput,
+  shortId,
+  useRegressionGateway,
+} from "../harness.ts";
 
 /** The isolated OpenClaw's `dist` (scripts/regression.sh sets SPIKE_DIR). */
 const hostDist = () => join(process.env.SPIKE_DIR ?? "", "openclaw", "node_modules", "openclaw", "dist");
@@ -115,6 +125,28 @@ describeRegression("Gateway scenarios: the cursor-cli backend registration", () 
     REGRESSION_TIMEOUT_MS,
   );
 
+  // #123-#128 (release dry run 46680316375, OpenClaw 2026.11.13): `models.list` listed no cursor-cli model and the plugin's
+  // listing never ran. OpenClaw 2026.11 (`resolvePluginDiscoveryProvidersRuntime`, seen on 2026.11.10 and 2026.11.13)
+  // replaces the provider-catalog entry's provider with the plugin's runtime `registerProvider` once the plugin is loaded,
+  // and drops a provider without a catalog hook; the runtime provider had none. 2026.10.x returns the entry's provider.
+  // Offline too: the remote catalog (catalog.openclaw.ai) plays no part. Every version must list the fake's models.
+  it(
+    "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog",
+    async () => {
+      const wanted = ["auto", "fake-fast", "fake-slow", "twin", "twin-high"];
+      // A refreshed listing: OpenClaw 2026.11 serves the catalog an earlier Gateway on the same state listed until its
+      // provider catalogs run again, so a plain read could show another Gateway's rows.
+      const rows = await refreshedCursorRows(file.gateway.port, (ids) => wanted.every((id) => ids.includes(id)), 90_000);
+      const lines = file.fakeLines();
+      const evidence = `OpenClaw ${process.env.OPENCLAW_VERSION}: cursor-cli rows ${JSON.stringify(rows)}\n--- fake: ${JSON.stringify(lines.map((line) => `${line.pid} ${String(line.method ?? line.event)}`))}`;
+      expect(rows.map((row) => row.id).sort(), evidence).toEqual(wanted);
+      expect(rows.every((row) => row.available === true), evidence).toBe(true);
+      // Only the plugin's listing of the fake knows these IDs (`fake-fast`, `twin-high`): this file's fake ran a listing.
+      expect(listingPids(lines).size, evidence).toBeGreaterThan(0);
+    },
+    REGRESSION_TIMEOUT_MS,
+  );
+
   // Bug 37 (#110; #51, openclaw/openclaw#172969): OpenClaw warns `cli backend "cursor-cli" is missing modelProvider;
   // provider-to-runtime binding will be skipped` for a CLI backend that names no canonical model provider: from 2026.10.9
   // on in `plugins inspect --runtime` (and `plugins doctor`), on 2026.11 also in the Gateway log. 2026.10.3 never warns.
@@ -151,7 +183,11 @@ describeRegression("Gateway scenarios: the cursor-cli backend registration", () 
       const chatEvidence = `${JSON.stringify(chats)}\n--- fake: ${JSON.stringify(requests.map((line) => `${line.pid} ${String(line.method ?? line.event)}`))}`;
       expect(chats.first, chatEvidence).toHaveLength(1);
       expect(chats.second, chatEvidence).toEqual(chats.first);
-      expect(requests.filter((line) => line.method === "session/new"), chatEvidence).toHaveLength(1);
+      // One new chat for the session. The Gateway's model listings (a throwaway session each, in its temp dir; OpenClaw
+      // 2026.11 runs them on its own schedule) are not chats.
+      const listings = listingPids(requests);
+      const chatNews = requests.filter((line) => line.method === "session/new" && !(line.pid !== undefined && listings.has(line.pid)));
+      expect(chatNews, chatEvidence).toHaveLength(1);
 
       const inspected = openclaw(["plugins", "inspect", "openclaw-all-cli", "--runtime", "--json"], { timeoutMs: 120_000 });
       const inspectOutput = `exit ${inspected.status}\n--- stdout\n${inspected.stdout.slice(0, 6_000)}\n--- stderr\n${inspected.stderr.slice(0, 2_000)}`;

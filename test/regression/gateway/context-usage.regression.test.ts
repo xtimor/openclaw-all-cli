@@ -6,9 +6,9 @@ import {
   describeRegression,
   explicitKey,
   gatewayAgentTurn,
-  gatewayCall,
   linesOf,
   promptText,
+  refreshedCursorRows,
   runOutput,
   shortId,
   useRegressionGateway,
@@ -55,12 +55,12 @@ describeRegression("Gateway scenarios: context windows and the context reading",
   // row the ACP lists is its own model with its own window.
   it(
     "#12/#46: the Gateway's catalog gives each cursor-cli row its own context window and offers no 1M row the ACP did not list",
-    async (ctx) => {
-      // OpenClaw 2026.11.10 offline lists no model at all (its catalog comes from catalog.openclaw.ai), so the
-      // windows cannot be read through the Gateway there; startRegressionGateway reports that as `empty`.
-      if (file.gateway.catalog === "empty") ctx.skip(`OpenClaw ${process.env.OPENCLAW_VERSION} lists no model offline: models.list is empty for every provider`);
-      const listed = gatewayCall(file.gateway.port, "models.list", {});
-      const rows = ((listed?.models ?? []) as Array<{ id?: string; provider?: string; contextWindow?: number }>).filter((row) => row.provider === "cursor-cli");
+    async () => {
+      // Runs on every version: the file's Gateway requires the listing (`useRegressionGateway`). OpenClaw 2026.11 listed
+      // no cursor-cli model until the plugin's fix for #123, and this check was skipped there.
+      // A refreshed listing: OpenClaw 2026.11 serves the catalog an earlier Gateway on the same state listed (another
+      // file's fake) until its provider catalogs run again; this file's listing has fake-mini.
+      const rows = await refreshedCursorRows(file.gateway.port, (ids) => ids.includes("fake-mini"));
       const evidence = `cursor-cli rows:\n${rows.map((row) => `${row.id}: ${row.contextWindow}`).join("\n")}`;
       const windowOf = Object.fromEntries(rows.map((row) => [row.id, row.contextWindow]));
       expect(Object.keys(windowOf).sort(), evidence).toEqual(["auto", "claude-opus-5", "claude-opus-5-5", "composer-2.5", "fake-mini", "grok-4.7", LISTED_1M].sort());

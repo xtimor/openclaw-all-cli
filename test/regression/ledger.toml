@@ -438,3 +438,105 @@ tests = [
   { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "bug 37: the installed plugin's backend keeps cursor-cli in the model picker; from OWN_MODEL_PROVIDER_FROM on, the Gateway and plugins inspect --runtime show no missing-modelProvider warning, below it the warning stays (#118); a chat's second turn stays in its chat", tier = "gateway", reproduces = true },
   { file = "test/host-contract.test.ts", name = "leaves the cursor-cli models visible in the host's model picker with the backend built for this host's version (bug 37)", tier = "unit", reproduces = false },
 ]
+
+# Release dry run 46680316375 (OpenClaw 2026.11.13): one root cause for #123-#128. OpenClaw 2026.11
+# (`resolvePluginDiscoveryProvidersRuntime`) replaces the provider-catalog entry's provider with the plugin's runtime
+# `registerProvider` once the plugin is loaded and drops a provider with no catalog hook; the runtime provider had none,
+# so `models.list` listed no cursor-cli model and the plugin's listing never ran (backlog 50). The listing tests, the
+# operations tests that wait for a listing, and the P4 test that waits for a listed model all failed on it.
+[[bug]]
+issue = 123
+title = "The Gateway's models.list lists no cursor-cli model on OpenClaw 2026.11.13"
+family = "model-catalog"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/model-catalog.live.test.ts", name = "lists the account's Cursor models as cursor-cli/<name>, available", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog", tier = "gateway", reproduces = true },
+  { file = "test/backend.test.ts", name = "gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 124
+title = "openclaw models list --provider cursor-cli lists no model on OpenClaw 2026.11.13"
+family = "model-catalog"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/model-catalog.live.test.ts", name = "appears in `openclaw models list --provider cursor-cli`", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog", tier = "gateway", reproduces = false },
+  { file = "test/backend.test.ts", name = "gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 125
+title = "No non-auto cursor-cli model can be selected on OpenClaw 2026.11.13: the catalog lists none"
+family = "model-catalog"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/model-catalog.live.test.ts", name = "runs a turn on the selected non-auto model, and Auto again afterwards", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog", tier = "gateway", reproduces = false },
+  { file = "test/backend.test.ts", name = "gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 126
+title = "The Gateway never runs the plugin's model listing on OpenClaw 2026.11.13 (real Cursor)"
+family = "model-catalog"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/operations.live.test.ts", name = "locks the model listing's process in the main agent's home while it runs, and leaves no process or lock (real Cursor)", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog", tier = "gateway", reproduces = false },
+  { file = "test/backend.test.ts", name = "gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 127
+title = "The Gateway never runs the plugin's model listing on OpenClaw 2026.11.13 (fake agent)"
+family = "model-catalog"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/operations.live.test.ts", name = "stops a hung model listing, and releases its lock, by the time a Gateway SIGTERM completes (fake agent)", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog", tier = "gateway", reproduces = false },
+  { file = "test/backend.test.ts", name = "gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 128
+title = "A new agent's Gateway never lists a cursor-cli model on OpenClaw 2026.11.13, so the P4 four-turn check cannot start"
+family = "model-catalog"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/turn-latency.live.test.ts", name = "keeps one cursor-agent process for four turns, starting with the first", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/backend-registration.regression.test.ts", name = "#123: the Gateway's models.list lists the CLI's own models as available cursor-cli rows, with no remote model catalog", tier = "gateway", reproduces = false },
+  { file = "test/backend.test.ts", name = "gives the runtime provider the account's model catalog, the same as the provider-catalog entry's", tier = "unit", reproduces = false },
+]
+
+# Release dry run 46680316375: P7 and P3 passed only on a retry. Their turns ran with no `exec` and no mutating OpenClaw
+# tool, so cursor-agent ran in its read-only (ask) mode, where the model may decline an MCP tool it cannot prove
+# read-only (seen in its thinking, 2 of 3 first tries on cursor-agent 2026.11.11). The tests now give the turn the shape
+# of a default OpenClaw run (the host's `exec` offered, acting mode): their subject is the proxy and the stream, not the
+# mode rule (backlog 51).
+[[bug]]
+issue = 129
+title = "The P7 MCP proxy live test fails on its first try: the model declines the stub tool in read-only mode"
+family = "ask-mode-mcp-tools"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/mcp-proxy.live.test.ts", name = "reaches the opening target with the opening headers on every turn, and rejects calls between turns", tier = "live", reproduces = true },
+]
+
+[[bug]]
+issue = 130
+title = "The P3 streaming live test fails on its first try: the model declines the stub tool in read-only mode"
+family = "ask-mode-mcp-tools"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/streaming.live.test.ts", name = "delivers deltas over time before the result, and shows each tool call once", tier = "live", reproduces = true },
+]

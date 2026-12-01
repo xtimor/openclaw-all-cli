@@ -190,3 +190,24 @@ export function createModelCatalog(adapter: CliAdapter, options: ModelCatalogOpt
     },
   };
 }
+
+/** The process's one catalog per adapter, and the warning sink it uses now (see `sharedModelCatalog`). */
+const sharedCatalogs = new WeakMap<CliAdapter, { catalog: ModelCatalog; sink: { warn: (message: string) => void } }>();
+
+/**
+ * The one model catalog of `adapter` in this process, shared by the provider-catalog entry and the runtime provider,
+ * so both serve the same cache, the same in-flight listing, and the same one-time warnings: one listing answers both.
+ * OpenClaw 2026.11 asks the runtime provider and 2026.10 the entry's; a process that loads both lists once. Each call
+ * makes `warn` the sink of later warnings (the runtime's logger once the plugin is registered).
+ */
+export function sharedModelCatalog(adapter: CliAdapter, warn: (message: string) => void): ModelCatalog {
+  const known = sharedCatalogs.get(adapter);
+  if (known) {
+    known.sink.warn = warn;
+    return known.catalog;
+  }
+  const sink = { warn };
+  const catalog = createModelCatalog(adapter, { warn: (message) => sink.warn(message) });
+  sharedCatalogs.set(adapter, { catalog, sink });
+  return catalog;
+}
