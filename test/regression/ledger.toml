@@ -710,3 +710,17 @@ tests = [
   { file = "src/core/mcp-proxy.test.ts", name = "advises the background only when the turn offers the process tool, else says not to run the call again (issue #150)", tier = "unit", reproduces = false },
   { file = "src/core/execute.test.ts", name = "sets the call deadline's background advice from each turn's tool list, also on a warm process whose list gains or loses process (issue #150)", tier = "unit", reproduces = false },
 ]
+
+# Same run: exec-tool's plain row passed only on a retry again (after #137); the first reply held the workspace but not
+# the script's secret. Asked for "what the command printed", the model (Auto on OpenClaw 2026.12.1) retells the output
+# and can drop the value; the relayed tool result was complete. The row's prompt now asks for the output exactly as
+# printed (backlog 68).
+[[bug]]
+issue = 149
+title = "The exec-tool plain live test passes only on a retry: the reply retells the command's output instead of quoting it"
+family = "exec-reply-fidelity"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/exec-tool.live.test.ts", name = "runs a command through OpenClaw exec in the workspace, while Cursor's home still denies Shell", tier = "live", reproduces = true },
+]

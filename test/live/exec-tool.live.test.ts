@@ -188,7 +188,12 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
         const id = token();
         const marker = path(`plain-${id}.marker`);
         const file = script("plain", `${RUNTIME_SECRET}\nprintf '%s' $S > ${marker}\necho "out:$S:$(pwd)"`);
-        const turn = await ask(sessionId("plain"), runIt(file));
+        // The reply must carry the output verbatim (issue #149): asked only for "what the command printed", a model
+        // retells it and can drop the value or the path the row checks.
+        const turn = await ask(
+          sessionId("plain"),
+          `Use the OpenClaw exec tool to run exactly this command: sh ${file}\nThen reply with the command's output exactly as it printed it, character for character.`,
+        );
         if (!existsSync(marker)) return `the command never ran (tools ${turn.tools.join(",")})`;
         expect(turn.status, turn.raw).toBe(0);
         const evidence = `tools: ${turn.tools.join(", ")}; reply: ${turn.reply}`;
