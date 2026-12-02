@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect, createConnection, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe } from "vitest";
 import type { LiveSessionCapability, LiveSessionHandle } from "../../src/core/sdk-types.ts";
@@ -242,6 +244,66 @@ export function openclawVersion(): [number, number, number] {
 export function openclawAtLeast2026_11(): boolean {
   const [year, month] = openclawVersion();
   return year > 2026 || (year === 2026 && month >= 11);
+}
+
+/** Whether `version` (`[year, month, patch]`) is `from` (`"2026.12.1"`) or later. */
+export function versionAtLeast(version: readonly [number, number, number], from: string): boolean {
+  const floor = from.split(".").map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    const have = version[index]!;
+    const need = floor[index] ?? 0;
+    if (have !== need) return have > need;
+  }
+  return true;
+}
+
+/**
+ * The first OpenClaw that replays a session's transcript into a fresh CLI chat after a switch from an API model, with or
+ * without a CLI auth profile (issues #144-#148). Its `admitCliHistoryAccount` refuses the history only when the session's
+ * history boundary is `mixed` (two accounts wrote it); 2026.10 and 2026.11 (`prepareCliHistoryBoundary`) also refused a
+ * session with no known account (`cli session history refused across auth boundary: reason=auth-unknown`). So from this
+ * version on the host's history prompt carries the earlier turns, and a lost chat with no profile gets OpenClaw's fresh
+ * retry with that prompt.
+ */
+export const REPLAYS_SWITCH_HISTORY_FROM = "2026.12.1";
+
+/** Whether the isolated OpenClaw replays the history across a model switch (`REPLAYS_SWITCH_HISTORY_FROM`). */
+export function openclawReplaysSwitchHistory(): boolean {
+  return versionAtLeast(openclawVersion(), REPLAYS_SWITCH_HISTORY_FROM);
+}
+
+/** The first line of the host's history prompt (`buildCliSessionHistoryPrompt`). */
+export const HOST_HISTORY_OPENER = "Continue this conversation using the OpenClaw transcript below as prior session history.";
+
+/**
+ * The host's replayed histories in one Cursor chat (`<home>/acp-sessions/<id>`): each text from HOST_HISTORY_OPENER to
+ * the `</conversation_history>` after it, inside one record of the chat's store (`store.db`, a SQLite file whose
+ * `blobs` rows hold the chat's messages whole; it is read from a copy, never in place). A fact found here came in the
+ * prompt the host sent, not in the model's reply, which the same store also keeps.
+ */
+export function replayedHistories(chatDir: string): string[] {
+  if (!existsSync(join(chatDir, "store.db"))) return [];
+  const copy = mkdtempSync(join(tmpdir(), "oac-chat-store-"));
+  try {
+    for (const name of ["store.db", "store.db-wal"]) if (existsSync(join(chatDir, name))) copyFileSync(join(chatDir, name), join(copy, name));
+    const db = new DatabaseSync(join(copy, "store.db"));
+    try {
+      const found: string[] = [];
+      for (const row of db.prepare("SELECT data FROM blobs").all() as Array<{ data: Uint8Array | null }>) {
+        if (!row.data) continue;
+        const text = Buffer.from(row.data).toString("utf8");
+        for (let start = text.indexOf(HOST_HISTORY_OPENER); start >= 0; start = text.indexOf(HOST_HISTORY_OPENER, start + 1)) {
+          const end = text.indexOf("</conversation_history>", start);
+          if (end >= 0) found.push(text.slice(start, end));
+        }
+      }
+      return found;
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
 }
 
 /**

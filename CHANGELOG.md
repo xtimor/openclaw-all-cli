@@ -4,6 +4,10 @@ What changed for people who use the plugin, newest first. Format: [Keep a Change
 
 ## Unreleased
 
+### Changed
+
+- The docs now describe what OpenClaw 2026.12.1 does with a chat's history: when you switch a chat from an API model to `cursor-cli`, OpenClaw gives Cursor the earlier turns itself, with or without a Cursor API-key profile, and a chat Cursor lost is answered in a fresh chat from that history instead of failing until `/reset`. Nothing changes in the plugin ([#144](https://github.com/xtimor/openclaw-all-cli/issues/144), [#145](https://github.com/xtimor/openclaw-all-cli/issues/145), [#146](https://github.com/xtimor/openclaw-all-cli/issues/146), [#147](https://github.com/xtimor/openclaw-all-cli/issues/147), [#148](https://github.com/xtimor/openclaw-all-cli/issues/148)).
+
 ### Fixed
 
 - A `cursor-cli` turn that called a tool no longer makes OpenClaw compact the session after it. Cursor reports such a turn's usage as one sum over all its model requests, and OpenClaw read that sum as the context size. Through a Gateway on OpenClaw 2026.11 it then replaced the Cursor chat with a summary, so after a tool list change the next chat got no history; in `openclaw agent --local` (OpenClaw 2026.10.3 and 2026.11) the compaction could not run and failed the turn. The plugin now tells OpenClaw that a tool turn's context size is unknown; its token counts stay as reported, and the context tile keeps its earlier reading ([#132](https://github.com/xtimor/openclaw-all-cli/issues/132), [#133](https://github.com/xtimor/openclaw-all-cli/issues/133)).

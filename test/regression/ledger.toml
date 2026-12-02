@@ -636,3 +636,60 @@ fixed = false
 tests = [
   { file = "test/live/permission-routing.live.test.ts", name = "falls back to OpenClaw exec when the native shell is denied, in the production home with OpenClaw serving exec", tier = "live", reproduces = true },
 ]
+
+# Release dry run round 6 (run 46855260646), the first on OpenClaw 2026.12.1: five live checks expected the host to
+# refuse its history when a session switches to cursor-cli with no known Cursor account. 2026.12.1 replays the
+# transcript into the fresh Cursor chat instead (`admitCliHistoryAccount`), with or without a profile, and so a lost
+# chat's fresh retry runs too. A host change, no plugin change: the checks assert each version's rule
+# (REPLAYS_SWITCH_HISTORY_FROM in the live harness), and a Gateway scenario pins it with the fake (backlog 66).
+[[bug]]
+issue = 144
+title = "On OpenClaw 2026.12.1 history-continuity (a) finds no sessions_history call: the host replays the history across the switch"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(a) without a profile, a cursor-cli turn after an API turn reads the earlier turn: with sessions_history, or from OpenClaw 2026.12.1 on in the host's history prompt", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/model-switch-history.regression.test.ts", name = "#144/#146: a cursor-cli turn after an API turn gets the host's history prompt from OpenClaw 2026.12.1 on, and none before, without and with a cursor-cli api_key profile", tier = "gateway", reproduces = false },
+]
+
+[[bug]]
+issue = 145
+title = "On OpenClaw 2026.12.1 history-continuity (d) fails because (a), which it needs, fails"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(d) an API turn after cursor-cli turns carries their user and assistant text", tier = "live", reproduces = true },
+]
+
+[[bug]]
+issue = 146
+title = "On OpenClaw 2026.12.1 history-continuity (b) finds no sessions_history call and no auth-unknown refusal with a profile"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(b) with a cursor-cli api_key profile, a switch reads history as without one: the host refuses reseed and the model calls sessions_history, or from OpenClaw 2026.12.1 on the host replays it", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/model-switch-history.regression.test.ts", name = "#144/#146: a cursor-cli turn after an API turn gets the host's history prompt from OpenClaw 2026.12.1 on, and none before, without and with a cursor-cli api_key profile", tier = "gateway", reproduces = false },
+]
+
+[[bug]]
+issue = 147
+title = "On OpenClaw 2026.12.1 a chat Cursor lost no longer fails: the host's fresh retry answers from its history"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/session-resume.live.test.ts", name = "resumes through the real OpenClaw, and reports a chat Cursor lost as session_expired: the turn fails, or from OpenClaw 2026.12.1 on the host's fresh retry answers from its history", tier = "live", reproduces = true },
+]
+
+[[bug]]
+issue = 148
+title = "On OpenClaw 2026.12.1 the success-signal live test finds no sessions_history call: the host replays the API turn"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/success-signal.live.test.ts", name = "answers from an earlier API turn, runs OpenClaw's exec, streams, reports usage, runs beside a second agent, and writes nothing into a workspace", tier = "live", reproduces = true },
+]

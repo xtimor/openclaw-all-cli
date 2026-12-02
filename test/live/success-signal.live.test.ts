@@ -12,6 +12,8 @@ import {
   hostRunScratch,
   openclaw,
   openclawAsync,
+  openclawReplaysSwitchHistory,
+  replayedHistories,
   startGateway,
   startMockApi,
   waitFor,
@@ -34,8 +36,9 @@ const TRIES = 3;
 // The spec's success signal, as one scenario on a real Gateway (the epic's done-when), and AD-7:
 //  1. an API-model turn tells agent A a code word;
 //  2. a `cursor-cli` turn on the same OpenClaw chat answers with it (OpenClaw's `sessions_history` through the
-//     MCP proxy), runs a shell command through OpenClaw's `exec`, and streams: the Gateway's operator stream
-//     carries `chat` deltas of that run before its final;
+//     MCP proxy; from OpenClaw 2026.12.1 on, the host's history prompt in A's new chat instead, issue #148), runs a
+//     shell command through OpenClaw's `exec`, and streams: the Gateway's operator stream carries `chat` deltas of
+//     that run before its final;
 //  3. its usage on the transcript is Cursor's own ledger numbers;
 //  4. agent B, another agent with its own Cursor home, runs a turn at the same time and gets its own answer;
 //  5. a resumed turn of A still knows the code word;
@@ -238,6 +241,14 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
       expect(chatsB.length, `agent B's home holds no new chat\n${b.raw}`).toBeGreaterThan(0);
       for (const id of chatsA) expect(chatsOf(AGENT_B).has(id), `chat ${id} of agent A is in agent B's home`).toBe(false);
       for (const id of chatsB) expect(chatsOf(AGENT_A).has(id), `chat ${id} of agent B is in agent A's home`).toBe(false);
+      // From OpenClaw 2026.12.1 on the host replays the API turn into A's new chat (issue #148): the host does it, not
+      // the model. The code word must be inside that replayed history, not only in the reply the store also keeps.
+      if (openclawReplaysSwitchHistory()) {
+        expect(
+          chatsA.some((id) => replayedHistories(join(homeOf(AGENT_A), "acp-sessions", id)).some((history) => history.includes(code))),
+          `none of A's new chats ${JSON.stringify(chatsA)} holds the host's replayed history with the code word`,
+        ).toBe(true);
+      }
     }
     // The AD-9 rules in each home whose turn ran: the file must exist and hold them.
     for (const [agent, turn] of [[AGENT_A, a], [AGENT_B, b]] as const) {
@@ -251,7 +262,8 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
     // Model-dependent steps: a miss makes the try a soft miss.
     if (a.status !== 0) complaints.push(`A's cursor-cli turn failed (status ${a.status})`);
     if (!a.reply.includes(code)) complaints.push(`A's reply lacks the code word: ${JSON.stringify(a.reply.slice(0, 300))}`);
-    for (const tool of ["mcp__openclaw__sessions_history", "mcp__openclaw__exec"]) {
+    // Before OpenClaw 2026.12.1 the host refuses the history across the switch, so the model must read it.
+    for (const tool of [...(openclawReplaysSwitchHistory() ? [] : ["mcp__openclaw__sessions_history"]), "mcp__openclaw__exec"]) {
       if (!a.tools.includes(tool)) complaints.push(`A's tool summary lacks ${tool}: ${JSON.stringify(a.tools)}`);
     }
     const markerText = existsSync(marker) ? readFileSync(marker, "utf8").trim() : "";
