@@ -2783,6 +2783,57 @@ describe("createExecute usage port", () => {
       expect(fromAcp.usage).toEqual({ input: 100_000, output: 86_800, contextUsage: { state: "unavailable" } });
     });
 
+    it("tells the host the sum of a turn that called a tool is no context size, with or without a ceiling (issue #132)", async () => {
+      const summedToolTurn = { input: 20_000, output: 500, cacheRead: 100_000, cacheWrite: 0, total: 120_500 };
+      const toolTurn: Script = async function* (prompt) {
+        yield { kind: "toolStart", toolCallId: "t1", name: "read" };
+        yield { kind: "toolResult", toolCallId: "t1", name: "read", result: "file" };
+        yield { kind: "usage", usage: summedToolTurn };
+        yield { kind: "result", text: `echo:${prompt}`, stopReason: "end_turn" };
+      };
+      const expected = { input: 20_000, output: 500, cacheRead: 100_000, cacheWrite: 0, contextUsage: { state: "unavailable" } };
+      for (const ceiling of [256_000, undefined]) {
+        const { adapter } = withCeiling(toolTurn, ceiling);
+        expect((resultOf(await run(createExecute(adapter, { home: HOME }), makeCtx())) as { usage: object }).usage).toEqual(expected);
+      }
+      // Real Cursor reports no ACP usage: the ledger's sum for a tool turn is withheld the same way.
+      const ledgerToolTurn: Script = async function* (prompt) {
+        yield { kind: "toolStart", toolCallId: "t1", name: "read" };
+        yield { kind: "result", text: `echo:${prompt}`, stopReason: "end_turn" };
+      };
+      const ledger = withCeiling(ledgerToolTurn, 256_000);
+      ledger.adapter.readUsage = async () => ({ usage: summedToolTurn });
+      expect((resultOf(await run(createExecute(ledger.adapter, { home: HOME }), makeCtx())) as { usage: object }).usage).toEqual(expected);
+      const plain = withCeiling(reporting(summedToolTurn), 256_000);
+      expect((resultOf(await run(createExecute(plain.adapter, { home: HOME }), makeCtx())) as { usage: object }).usage).toEqual(summedToolTurn);
+    });
+
+    it("does not raise the remembered high from a tool turn, so a later plain turn below its sum is accepted (issue #132)", async () => {
+      const plainTurn = { input: 1_000, output: 100, cacheRead: 49_000, cacheWrite: 0, total: 50_100 };
+      const toolTurn = { input: 20_000, output: 500, cacheRead: 100_000, cacheWrite: 0, total: 120_500 };
+      const laterPlainTurn = { input: 1_500, output: 200, cacheRead: 58_500, cacheWrite: 0, total: 60_200 };
+      let turnCount = 0;
+      const plainToolPlain: Script = async function* (prompt) {
+        turnCount += 1;
+        if (turnCount === 2) yield { kind: "toolStart", toolCallId: "t1", name: "read" };
+        yield { kind: "usage", usage: turnCount === 1 ? plainTurn : turnCount === 2 ? toolTurn : laterPlainTurn };
+        yield { kind: "result", text: `echo:${prompt}`, stopReason: "end_turn" };
+      };
+      const { live } = makeLive();
+      const { adapter } = withCeiling(plainToolPlain, 256_000);
+      const execute = createExecute(adapter, { home: HOME });
+
+      const first = await run(execute, makeCtx({ liveSession: live, env: usableEnv }));
+      expect(resultOf(first)).toMatchObject({ usage: plainTurn });
+
+      const second = await run(execute, makeCtx({ liveSession: live, env: usableEnv, useResume: true, sessionId: "native-1" }));
+      expect((resultOf(second) as { usage: object }).usage).toEqual({ input: 20_000, output: 500, cacheRead: 100_000, cacheWrite: 0, contextUsage: { state: "unavailable" } });
+
+      // 60_000 is below the tool turn's 120_000 sum but above the plain turn's 50_000: the withheld sum set no high.
+      const third = await run(execute, makeCtx({ liveSession: live, env: usableEnv, useResume: true, sessionId: "native-1" }));
+      expect((resultOf(third) as { usage: object }).usage).toEqual(laterPlainTurn);
+    });
+
     it("passes usage on as reported when the session has no ceiling", async () => {
       const ledger = withCeiling(noUsageTurn, undefined);
       ledger.adapter.readUsage = async () => ({ usage: SUMMED });

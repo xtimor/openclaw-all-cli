@@ -12,10 +12,11 @@
 // that failed outside its tests (a hook, an import); no or an unreadable report lists none. Exit 2: usage.
 //
 // The live tier (`--tier live`) adds `tier: "live"`, `tests` (file, name, state, tries, seconds, and the last failure's
-// first line or a skip's reason, from the tries reporter test/live/tries-reporter.ts), `files` (per file: result passed,
+// first line or a skip's reason, and `firstTry`, the first try's error of a test that passed on a later try, from the
+// tries reporter test/live/tries-reporter.ts), `files` (per file: result passed,
 // failed (a test, an import or a describe's beforeAll failed) or skipped (every test skipped), tests, the most tries one
 // of its tests took, seconds), `skipped` (every skipped test, with its reason), `neededRetries` (tests that passed after
-// their first try), `turns` and `refusedTurns`
+// their first try, with the first try's error), `turns` and `refusedTurns`
 // (the turn meter's log, test/live/turn-meter.mjs), `turnCap`, `tokens` (scripts/live-tokens.mjs: the summed counts,
 // or null while unknown, never 0), and `measurements` ({name: [values]}, from `recordMeasurement` in
 // test/live/harness.ts). Its `failed` entries end with the last failure message (`<file> > <name>: <message>`), and
@@ -130,6 +131,7 @@ function liveFields(options, failed) {
     seconds: Number.isFinite(row?.seconds) ? row.seconds : 0,
     ...(row?.message ? { message: String(row.message) } : {}),
     ...(row?.note ? { note: String(row.note) } : {}),
+    ...(row?.firstTry ? { firstTry: String(row.firstTry) } : {}),
   }));
   // A file is failed when a test or an error outside its tests (an import, a describe's beforeAll) failed, skipped when
   // every test it has was skipped, else passed.
@@ -168,7 +170,10 @@ function liveFields(options, failed) {
       files: [...byFile.values()],
       // Every skipped test, with its reason when it gave one (`ctx.skip(reason)`).
       skipped: tests.filter((test) => test.state === "skipped" || test.state === "pending").map((test) => `${test.file} > ${test.name}${test.note ? `: ${test.note}` : ""}`),
-      neededRetries: tests.filter((test) => test.state === "passed" && test.tries > 1).map((test) => `${test.file} > ${test.name} (tries ${test.tries})`),
+      // With the first try's error, so a flaky test's cause shows in the run's summary (issue #134).
+      neededRetries: tests
+        .filter((test) => test.state === "passed" && test.tries > 1)
+        .map((test) => `${test.file} > ${test.name} (tries ${test.tries})${test.firstTry ? `: ${test.firstTry}` : ""}`),
       turns,
       refusedTurns,
       turnCap: number(options.turnCap),

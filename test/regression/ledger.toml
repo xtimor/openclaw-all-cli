@@ -540,3 +540,53 @@ fixed = true
 tests = [
   { file = "test/live/streaming.live.test.ts", name = "delivers deltas over time before the result, and shows each tool call once", tier = "live", reproduces = true },
 ]
+
+# Release dry run 46723236936 (round 4, OpenClaw 2026.11.13): Cursor reports a turn's usage as one sum over its model
+# requests, and a tool turn makes several. The plugin passed that sum on as the context size, so OpenClaw 2026.11's
+# post-turn `cli_budget` compaction ran for a chat far below its window. Since PR #131 the Gateway knows
+# `cursor-cli/auto`, so the compaction succeeded and dropped the Cursor chat. A turn that called a tool now gives the
+# host no context reading (backlog 52).
+[[bug]]
+issue = 132
+title = "After a tool turn, a tool list change on OpenClaw 2026.11 gives the new Cursor chat no history prompt (live b2)"
+family = "summed-tool-turn-usage"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(b2) with a profile on OpenClaw 2026.11, a tool list change starts a Cursor chat that holds the host's history prompt", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/history-prompt.regression.test.ts", name = "#132: after a tool turn with a summed usage, a tool list change on OpenClaw 2026.11 starts a new chat that gets the host's history prompt", tier = "gateway", reproduces = false },
+  { file = "src/core/usage.test.ts", name = "withholds the sum of a tool turn within the ceiling, keeping every count", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "tells the host the sum of a turn that called a tool is no context size, with or without a ceiling (issue #132)", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "does not raise the remembered high from a tool turn, so a later plain turn below its sum is accepted (issue #132)", tier = "unit", reproduces = false },
+]
+
+# Same run: in `agent --local` the same compaction cannot run for cursor-cli, so a tool turn whose sum passed the 200k
+# session context failed (images (a)'s control turn). Backlog 52's change removes the trigger; backlog 53 adds the test.
+[[bug]]
+issue = 133
+title = "The images (a) live test fails on its first try: its tool turn fails OpenClaw 2026.11's compaction"
+family = "summed-tool-turn-usage"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/images-compaction.live.test.ts", name = "reads a word from an image without a native file read (a)", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/tool-turn-compaction.regression.test.ts", name = "#133: a local tool turn whose summed usage passes the session's context does not fail on OpenClaw's compaction", tier = "gateway", reproduces = false },
+  { file = "src/core/usage.test.ts", name = "withholds the sum of a tool turn within the ceiling, keeping every count", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "tells the host the sum of a turn that called a tool is no context size, with or without a ceiling (issue #132)", tier = "unit", reproduces = false },
+]
+
+# Same run: P7's two-turn real-host test passed only on a retry. The CI log has no error for its first try (Vitest
+# prints none for a try a retry fixed), and the flake never reproduced here (12 of 12 first tries). Its cause is not
+# known, so no plugin change is claimed to fix it: the change is diagnostic. The tries reporter now keeps a retried
+# test's first error, and the live result's `neededRetries` shows it on the next flake (backlog 54).
+[[bug]]
+issue = 134
+title = "The real-host P7 live test passes only on a retry"
+family = "p7-real-host-flake"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/mcp-proxy.live.test.ts", name = "answers from an OpenClaw tool call in two turns of one session", tier = "live", reproduces = false },
+  { file = "test/live-tier.test.ts", name = "records a describe whose beforeAll failed as a file error, a skip's reason, a retried test's first error, and no key in any message", tier = "unit", reproduces = false },
+]
+no_test_reason = "the first-try failure did not reproduce (P7 passed 12 of 12 first tries before and after backlog 52); the tries reporter now records the next one's error"

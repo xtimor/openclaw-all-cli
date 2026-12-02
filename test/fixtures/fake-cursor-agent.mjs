@@ -70,6 +70,8 @@
 // image block as {type, mimeType, bytes, sha256}, never its data, and the history keeps text only.
 // "[[recall]]" replies with the prompts the session has seen before this one ("recall:a|b"), including those from before a
 // `session/load` when FAKE_CURSOR_STORE is set.
+// "[[read-file]]" reads a file before the reply, as a Cursor `tool_call` (kind "read") and its completed `tool_call_update`,
+// then replies like any other prompt (say:, usage). Unlike "[[updates]]" it still works inside the host's history prompt.
 // "[[mcp-call]]<json>" calls tools on the session's own MCP server (the first `mcpServers` entry), as a model would:
 // `{"tool":"exec","arguments":{...}}` or an array of such calls, run at the same time. It sends `initialize`,
 // `notifications/initialized` and `tools/call`, with the headers the server was given, then replies with each
@@ -396,6 +398,17 @@ async function runPrompt(id, params) {
       content: { type: "text", text: `permission:${JSON.stringify(outcome)}` },
     });
     return reply(id, { stopReason: "end_turn" });
+  }
+  if (text.includes("[[read-file]]")) {
+    const toolCallId = `read-${session.prompts}`;
+    update(params.sessionId, { sessionUpdate: "tool_call", toolCallId, title: "Read notes.txt", kind: "read", status: "pending", rawInput: { path: "notes.txt" } });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    update(params.sessionId, {
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "notes" } }],
+    });
   }
   const imageBlocks = params.prompt.filter((block) => block.type === "image");
   const say = text.includes("[[mode]]")

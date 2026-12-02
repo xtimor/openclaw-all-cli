@@ -160,6 +160,26 @@ describe("boundTurnUsage (issue #40)", () => {
   });
 });
 
+describe("boundTurnUsage for a turn that called a tool (issue #132)", () => {
+  // Live shape of a tool-heavy Cursor turn: one usage event that sums every request of the turn.
+  const TOOL_TURN = { input: 20_000, output: 500, cacheRead: 100_000, cacheWrite: 0, total: 120_500 };
+
+  it("withholds the sum of a tool turn within the ceiling, keeping every count", () => {
+    expect(boundTurnUsage(TOOL_TURN, 256_000, undefined, 1)).toEqual({ input: 20_000, output: 500, cacheRead: 100_000, cacheWrite: 0, contextUnknown: true });
+  });
+
+  it("withholds the sum of a tool turn without a usable ceiling", () => {
+    for (const ceiling of [undefined, 0, Number.NaN]) {
+      expect(boundTurnUsage(TOOL_TURN, ceiling, undefined, 3)).toEqual({ input: 20_000, output: 500, cacheRead: 100_000, cacheWrite: 0, contextUnknown: true });
+    }
+  });
+
+  it("keeps a turn without a tool call as before", () => {
+    expect(boundTurnUsage(TOOL_TURN, 256_000, undefined, 0)).toBe(TOOL_TURN);
+    expect(boundTurnUsage(TOOL_TURN, undefined, undefined, 0)).toBe(TOOL_TURN);
+  });
+});
+
 describe("contextReading", () => {
   it("sums input, cacheRead, and cacheWrite, and excludes output", () => {
     expect(contextReading({ input: 1_000, output: 500, cacheRead: 2_000, cacheWrite: 300 })).toBe(3_300);
