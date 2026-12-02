@@ -244,7 +244,12 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
       const refused = shim("cursor-agent-refused", { FAKE_CURSOR_ABOUT: "invalid" });
       configure({ [CURSOR_CONFIG_KEY]: { command: refused.command } });
       try {
-        if (catalogRuns) await waitCatalog(gateway!.port, (ids) => ids.length > 1);
+        // The config change replaces the plugin in the Gateway, and its catalog stays pending (no cursor-cli model) until
+        // it lists the shim's models again: on OpenClaw 2026.12.1 about 4-7 s after `config set` returned (issue #152).
+        // A page opened before that, after #39's logout, counts no provider as connected and draws its provider list as
+        // "Connect a provider"; the models then come in and the page draws the list anew as "Add a provider", folded (see
+        // `showWholeProviderList` in browser.ts). Every version waits, so the page opens on the settled list.
+        await waitCatalog(gateway!.port, (ids) => ids.length > 1);
         await ui("98-refused-key", async (ui) => {
           const before = await readProviderCard(ui);
           const logFrom = readFakeLog(refused.log).length;

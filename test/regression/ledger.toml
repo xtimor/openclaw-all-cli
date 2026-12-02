@@ -770,3 +770,21 @@ fixed = false
 tests = [
   { file = "test/regression/ui/provider-card.regression.test.ts", name = "#98: a key cursor-agent refuses is reported invalid in Connect provider and not saved, and the card does not show the provider as signed in", tier = "ui", reproduces = true },
 ]
+
+# Release dry run 46914450518 (round 7, OpenClaw 2026.12.1): the #98 UI scenario pressed "Show all" in the Models page's
+# provider list and then found no "Connect: OAC / Cursor-CLI" button. #98's config change replaces the plugin in the
+# Gateway, whose cursor-cli catalog then stays pending (no model) for a few seconds; after #39's logout no provider has a
+# profile, so the page drew its list as "Connect a provider", and when the cursor-cli models came in it drew the list anew
+# as "Add a provider", folded to the popular providers (2026.12.1's page keeps "Show all" in the list's own state). No
+# plugin or host defect: #98 now waits until the Gateway lists the shim's models again, and the helpers press "Show all"
+# whenever the list offers it (backlog 71).
+[[bug]]
+issue = 152
+title = "On OpenClaw 2026.12.1 the #98 UI scenario sometimes finds no Connect button for the provider after pressing Show all"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#98: a key cursor-agent refuses is reported invalid in Connect provider and not saved, and the card does not show the provider as signed in", tier = "ui", reproduces = false },
+]
+no_test_reason = "a race: unforced, HEAD passed both local runs; it was forced only by temporary instrumentation that held the Connect click until the Gateway's catalog-ready event (red on HEAD with the CI error, green with the fix)"

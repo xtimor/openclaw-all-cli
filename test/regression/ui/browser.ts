@@ -205,6 +205,43 @@ export function listsProvidersOnPage(): boolean {
 
 /** The 2026.12.x provider list's Connect button for the plugin's group. */
 const connectGroupButton = (ui: UiPage): Locator => ui.page.getByRole("button", { name: `Connect: ${GROUP_LABEL}`, exact: true });
+/** The 2026.12.x provider list's "Show all <n> providers" (folded to the popular providers; "Show popular providers" once pressed). */
+const showAllButton = (ui: UiPage): Locator => ui.page.getByRole("button", { name: /^Show all \d+ providers$/ }).first();
+
+/**
+ * Shows the whole 2026.12.x provider list: presses "Show all <n> providers" whenever the list offers it, until it no
+ * longer does and the plugin's group has its Connect button, or 30 s passed. Pressing it more than once is what the page
+ * needs (issue #152): 2026.12.1's `model-providers-page-*.js` keeps "Show all" in the list's own state and draws the list
+ * in one of two places, as "Connect a provider" above the provider cards while no provider counts as connected and as "Add
+ * a provider" below them once one does (a profile, a key, or a listed model). When that changes while the page is open,
+ * the list is drawn anew in the other place, folded to the popular providers, without the plugin's group. It changes, for
+ * example, when the cursor-cli models come in after the page rendered without them (the catalog was still pending after a
+ * plugin config change, and no provider had a profile).
+ */
+async function showWholeProviderList(ui: UiPage): Promise<void> {
+  await pollUntil(
+    async () => {
+      if ((await showAllButton(ui).count()) > 0) {
+        // The list may be drawn anew under the click: the next round looks again.
+        await showAllButton(ui).click({ timeout: 2_000 }).catch(() => {});
+        return false;
+      }
+      return (await connectGroupButton(ui).count()) > 0;
+    },
+    Boolean,
+    30_000,
+  );
+}
+
+/** The 2026.12.x provider list as the page draws it now, for a failure message: its title, the providers it lists, and "Show all". */
+async function providerListState(ui: UiPage): Promise<string> {
+  const list = ui.page.locator("[data-models-catalog]").first();
+  if ((await list.count()) === 0) return "the page draws no provider list";
+  const title = (await visibleText(list, 1_000)).split("\n")[0];
+  const ids = await list.locator("[data-models-catalog-provider]").evaluateAll((items) => items.map((item) => item.getAttribute("data-models-catalog-provider")));
+  const folded = (await showAllButton(ui).count()) > 0 ? `, folded behind "${await visibleText(showAllButton(ui), 1_000)}"` : "";
+  return `provider list "${title}" lists ${JSON.stringify(ids)}${folded}`;
+}
 
 /**
  * Opens the Models page and its list of providers to connect, and returns that list's text once it lists the plugin's
@@ -212,18 +249,16 @@ const connectGroupButton = (ui: UiPage): Locator => ui.page.getByRole("button", 
  * "Connect provider"; 2026.11.x: "Add account"), opened by the page-level button, not a card's (which skips the provider
  * list); the dialog is modal, so the helpers below find its controls by text on the page. From 2026.12 the list is the
  * page's "Add a provider" catalog (`listsProvidersOnPage`), always shown in full ("Show all <n> providers" is pressed
- * whenever it is there, even when the plugin's group is among the popular ones), and no dialog is open yet. `chooseProvider`
- * then picks the plugin's group in either.
+ * whenever it is there, even when the plugin's group is among the popular ones: `showWholeProviderList`), and no dialog is
+ * open yet. `chooseProvider` then picks the plugin's group in either.
  */
 export async function openConnectDialog(ui: UiPage): Promise<string> {
   await ui.page.goto(ui.url("/model-providers"), { waitUntil: "load" });
   if (listsProvidersOnPage()) {
-    const showAll = ui.page.getByRole("button", { name: /^Show all \d+ providers$/ }).first();
     // The list renders once the Gateway's auth status is in: the plugin's group is either shown or behind "Show all".
-    // "Show all" is always pressed when present, so the list returned is the whole catalog (#36 checks every provider in
-    // it for a bare Cursor CLI name, not only the popular ones).
-    await pollUntil(async () => (await connectGroupButton(ui).count()) + (await showAll.count()), (count) => count > 0, 30_000);
-    if ((await showAll.count()) > 0) await showAll.click();
+    // The list returned is the whole catalog (#36 checks every provider in it for a bare Cursor CLI name, not only the
+    // popular ones).
+    await showWholeProviderList(ui);
     const items = ui.page.locator("[data-models-catalog-provider]");
     return pollUntil(async () => (await items.allInnerTexts().catch(() => [] as string[])).join("\n"), (text) => text.includes(GROUP_LABEL), 30_000);
   }
@@ -239,11 +274,20 @@ const SAVE_OUTCOME = /accepted the key|says the key is invalid|could not be chec
 /**
  * In the provider list `openConnectDialog` opened: picks the plugin's group, which shows its sign-in method. Before 2026.12
  * that is the group's entry in the dialog; from 2026.12 the group's "Connect" button in the page's list, which opens the
- * dialog on the plugin's one method.
+ * dialog on the plugin's one method. A failure there names what the page's provider list showed.
  */
 export async function chooseProvider(ui: UiPage): Promise<void> {
-  if (listsProvidersOnPage()) await connectGroupButton(ui).click();
-  else await ui.page.getByText(GROUP_LABEL, { exact: true }).first().click();
+  if (!listsProvidersOnPage()) {
+    await ui.page.getByText(GROUP_LABEL, { exact: true }).first().click();
+    return;
+  }
+  // The list may have been drawn anew, folded, since `openConnectDialog` showed it whole (`showWholeProviderList`).
+  await showWholeProviderList(ui);
+  try {
+    await connectGroupButton(ui).click();
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${await providerListState(ui)}`, { cause: error });
+  }
 }
 
 /**
