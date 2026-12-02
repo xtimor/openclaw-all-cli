@@ -620,6 +620,76 @@ export function gatewayCall(port: number, method: string, params: unknown = {}, 
 }
 
 /**
+ * The tool IDs the Gateway's `tools.effective` gives a session (every group), or the failed call's error. The session
+ * must exist (an unknown key is an error; `sessions.patch` creates one). It reads the Gateway's runtime config, so it
+ * shows whether a `tools.deny` change written with `configure` is applied yet: on OpenClaw 2026.10.3 `config set` only
+ * writes the file, and the Gateway applies it on its own after its watcher's debounce, about 0.3-0.4 s after
+ * `config set` returned (issue #136). It does not show `tools.fs.workspaceOnly`, which narrows a CLI turn's tools only
+ * when the turn starts: wait for that one with `waitConfigApplied`.
+ */
+export function effectiveToolIds(port: number, sessionKey: string): { ids: string[]; error: string | undefined } {
+  try {
+    const answer = gatewayCall(port, "tools.effective", { sessionKey }) as { groups?: Array<{ tools?: Array<{ id?: string }> }> };
+    return { ids: (answer.groups ?? []).flatMap((group) => (group.tools ?? []).map((tool) => tool.id ?? "")).filter(Boolean), error: undefined };
+  } catch (error) {
+    return { ids: [], error: String(error).slice(0, 1_000) };
+  }
+}
+
+/**
+ * Polls `effectiveToolIds` until a successful answer satisfies `holds` or `timeoutMs` passes; returns the last answer
+ * and whether it held. A scenario that changes `tools.deny` waits for it before a turn that depends on it. Each poll is
+ * one `openclaw gateway call` (a CLI process, with `gatewayCall`'s own limits: 15 s for the call, 15 s more for the
+ * process), and the deadline is checked between polls, 500 ms apart: a poll that hangs makes the wait longer than
+ * `timeoutMs`, by up to one call's limits.
+ */
+export async function waitEffectiveTools(
+  port: number,
+  sessionKey: string,
+  holds: (ids: string[]) => boolean,
+  timeoutMs = 30_000,
+): Promise<{ ids: string[]; error: string | undefined; held: boolean }> {
+  let last = effectiveToolIds(port, sessionKey);
+  const deadline = Date.now() + timeoutMs;
+  while (!(last.error === undefined && holds(last.ids)) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    last = effectiveToolIds(port, sessionKey);
+  }
+  return { ...last, held: last.error === undefined && holds(last.ids) };
+}
+
+/**
+ * Waits until the Gateway's log, after offset `from` (a `gatewayLog(gateway).length` taken before the change), says it
+ * applied a config change at `key` ("[reload] config hot reload applied (tools.fs.workspaceOnly)"; OpenClaw 2026.10.3
+ * names the parent, "(tools.fs)", when the key is new). On 2026.10.3 `config set` only writes the file and the Gateway
+ * applies it about 0.4 s later; on 2026.10.34 and 2026.11.13 `config set` goes through the Gateway, which has applied it
+ * when the command returns (issue #136). Needs a Gateway started with `logFile`. Reads the log every 100 ms until
+ * `timeoutMs`; returns whether the line came and the log's reload lines after `from`, for a failure message.
+ */
+export async function waitConfigApplied(
+  gateway: RegressionGateway,
+  from: number,
+  key: string,
+  timeoutMs = 30_000,
+): Promise<{ held: boolean; lines: string }> {
+  const applied = (text: string) =>
+    [...text.matchAll(/config hot reload applied \(([^)]*)\)/g)].some((match) =>
+      match[1]!.split(/,\s*/).some((path) => path === key || key.startsWith(`${path}.`) || path.startsWith(`${key}.`)),
+    );
+  const deadline = Date.now() + timeoutMs;
+  let after = gatewayLog(gateway).slice(from);
+  while (!applied(after) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    after = gatewayLog(gateway).slice(from);
+  }
+  const lines = after
+    .split("\n")
+    .filter((line) => /\[reload\]|config\.patch/.test(line))
+    .join("\n");
+  return { held: applied(after), lines: gateway.log === undefined ? "the Gateway has no log file (start it with logFile)" : lines.slice(-2_000) };
+}
+
+/**
  * The auth store's cursor-cli profiles, as Test connection (`models.probe`, which probes auth-store profiles only) lists
  * them, with the answer for evidence. Fails the test when the probe answers no results list.
  */

@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { CURSOR_PERMISSIONS } from "../../src/adapters/cursor/index.ts";
 import {
+  ISOLATED_DIR,
   ISOLATED_STATE_DIR,
   LIVE,
   LIVE_TIMEOUT_MS,
@@ -21,9 +22,18 @@ import {
 
 const PORT = 18_931;
 const PORT_KEYLESS = 18_932;
-const WORKSPACE = join(ISOLATED_STATE_DIR, "workspace");
 const HOME_CONFIG = join(ISOLATED_STATE_DIR, "agents", "main", "agent", "openclaw-all-cli", "cursor-cli", "cli-config.json");
-const CONFIG_KEYS = ["agents.defaults.model.primary", "tools.exec", "tools.deny", "plugins.entries.openclaw-all-cli.config.cursor-cli"] as const;
+// The instruction files OpenClaw seeds in a new workspace, less BOOTSTRAP.md (see beforeAll, issue #137).
+const TEMPLATES_DIR = join(ISOLATED_DIR, "openclaw", "node_modules", "openclaw", "docs", "reference", "templates");
+const SEEDED_FILES = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"] as const;
+const CONFIG_KEYS = [
+  "agents.defaults.model.primary",
+  "agents.defaults.skipBootstrap",
+  "agents.defaults.workspace",
+  "tools.exec",
+  "tools.deny",
+  "plugins.entries.openclaw-all-cli.config.cursor-cli",
+] as const;
 // Five: a turn can also fail for reasons outside the row (OpenClaw's budget compaction needs an API model).
 const TRIES = 5;
 
@@ -37,6 +47,8 @@ const TRIES = 5;
 describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
   // Created in beforeAll: a skipped describe still runs its body, and nothing would remove the dir.
   let root = "";
+  /** The main agent's workspace for this file: a fresh one in `root` (see beforeAll). */
+  let WORKSPACE = "";
   let gateway: TestGateway;
   const prior = new Map<string, string | undefined>();
   let counter = 0;
@@ -66,6 +78,8 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
       env: gateway.env,
       timeoutMs: 280_000,
     });
+    // Issue #137: no turn of this file sees OpenClaw's first-run onboarding, whatever the turn made OpenClaw seed.
+    expect(existsSync(join(WORKSPACE, "BOOTSTRAP.md")), `OpenClaw put BOOTSTRAP.md in ${WORKSPACE}`).toBe(false);
     let reply = "";
     let tools: string[] = [];
     try {
@@ -139,6 +153,24 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
     // Start from the default exec policy whatever the isolated state held before.
     openclaw(["config", "unset", "tools.exec"]);
     openclaw(["config", "unset", "tools.deny"]);
+    // A workspace of its own with no first-run ritual (issue #137): with OpenClaw's BOOTSTRAP.md in the workspace the
+    // model mixed the onboarding into the reply ("Running the requested command first; bootstrap can wait ...") and
+    // could restate the command's output instead of quoting it. The shared workspace keeps its files for other files.
+    // skipBootstrap stops OpenClaw from seeding any file, so the workspace gets the instruction files OpenClaw seeds,
+    // from its own templates without their frontmatter (as OpenClaw writes them), and never BOOTSTRAP.md: the turns
+    // see the same instructions as in the shared workspace, less the onboarding. OpenClaw also makes a new workspace a
+    // git repository (`ensureGitRepo`, skipped with the seeding), so this one is one too.
+    WORKSPACE = realpathSync(mkdtempSync(join(root, "workspace-")));
+    for (const name of SEEDED_FILES) {
+      const template = join(TEMPLATES_DIR, name);
+      if (!existsSync(template)) throw new Error(`setup: OpenClaw's workspace template ${template} is missing, so the file's workspace would lack ${name}`);
+      const text = readFileSync(template, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/^\s+/, "");
+      writeFileSync(join(WORKSPACE, name), text);
+    }
+    const git = spawnSync("git", ["init", "-q"], { cwd: WORKSPACE, encoding: "utf8" });
+    if (git.status !== 0) throw new Error(`setup: git init in ${WORKSPACE} failed: ${git.error?.message ?? git.stderr}`);
+    setConfig("agents.defaults.workspace", WORKSPACE);
+    setConfig("agents.defaults.skipBootstrap", "true", true);
     gateway = await startGateway(PORT);
   }, LIVE_TIMEOUT_MS);
 
@@ -159,9 +191,10 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
         const turn = await ask(sessionId("plain"), runIt(file));
         if (!existsSync(marker)) return `the command never ran (tools ${turn.tools.join(",")})`;
         expect(turn.status, turn.raw).toBe(0);
-        expect(turn.reply).toContain(readFileSync(marker, "utf8"));
-        expect(turn.reply).toContain(WORKSPACE);
-        expect(calledExec(turn)).toBe(true);
+        const evidence = `tools: ${turn.tools.join(", ")}; reply: ${turn.reply}`;
+        expect(turn.reply, evidence).toContain(readFileSync(marker, "utf8"));
+        expect(turn.reply, evidence).toContain(WORKSPACE);
+        expect(calledExec(turn), evidence).toBe(true);
         // The static home is untouched: the host's exec is the only shell.
         const home = JSON.parse(readFileSync(HOME_CONFIG, "utf8")) as { permissions: unknown };
         expect(home.permissions).toEqual(CURSOR_PERMISSIONS);
