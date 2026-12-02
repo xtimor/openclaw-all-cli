@@ -8,6 +8,7 @@ import {
   REGRESSION_TIMEOUT_MS,
   configure,
   describeRegression,
+  effectiveToolIds,
   explicitKey,
   fakeCommand,
   finishRegression,
@@ -19,6 +20,7 @@ import {
   readFakeLog,
   shortId,
   startRegressionGateway,
+  waitEffectiveTools,
   type FakeCommand,
   type RegressionGateway,
 } from "../harness.ts";
@@ -93,7 +95,14 @@ describeRegression("Gateway scenarios: the host's history prompt after a tool tu
       expect(afterTool.reading, `the host read the tool turn's sum as the context size: ${JSON.stringify(afterTool.fields)}`).toBeUndefined();
       const logFrom = gatewayLog(gateway!).length;
       const from = readFakeLog(fake!.log).length;
+      // The tool list change reaches the next turn only once the Gateway applied it (issue #136): the session lists
+      // `agents_list` before, so the wait waits for the deny itself.
+      const listsAgents = (ids: string[]) => ids.includes("agents_list");
+      const before = effectiveToolIds(port, explicitKey(id));
+      expect(listsAgents(before.ids), before.error ?? before.ids.join(", ")).toBe(true);
       expect(openclaw(["config", "set", "tools.deny", '["agents_list"]', "--strict-json"]).status).toBe(0);
+      const denied = await waitEffectiveTools(port, explicitKey(id), (ids) => !listsAgents(ids));
+      expect(denied.held, denied.error ?? `the Gateway still offers agents_list: ${denied.ids.join(", ")}`).toBe(true);
       const next = await turn(id, "say:next");
       expect(next.status, next.stdout + next.stderr).toBe(0);
       const after = readFakeLog(fake!.log).slice(from);

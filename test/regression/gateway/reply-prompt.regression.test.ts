@@ -10,15 +10,19 @@ import {
   configure,
   cursorHome,
   describeRegression,
+  effectiveToolIds,
   explicitKey,
   gatewayAgentTurn,
   gatewayCall,
+  gatewayLog,
   linesOf,
   openclawVersion,
   promptText,
   runOutput,
   shortId,
   useRegressionGateway,
+  waitConfigApplied,
+  waitEffectiveTools,
 } from "../harness.ts";
 
 // Gateway scenarios for past turn and prompt bugs (epic-regression-gate ticket 3): what the Gateway sends back and
@@ -26,8 +30,9 @@ import {
 // CLI. Run with `scripts/regression.sh gateway [--openclaw <version>]`.
 describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", () => {
   // Unique Cursor chat IDs (the chat store), as real Cursor gives (see turn-process.regression.test.ts). Sessions start
-  // in Cursor's "ask" mode, so a turn shows whether the plugin switched it to "agent".
-  const file = useRegressionGateway("reply", { fakeEnv: { FAKE_CURSOR_START_MODE: "ask" } });
+  // in Cursor's "ask" mode, so a turn shows whether the plugin switched it to "agent". The Gateway's log shows when it
+  // applied a config change (`waitConfigApplied`).
+  const file = useRegressionGateway("reply", { fakeEnv: { FAKE_CURSOR_START_MODE: "ask" }, logFile: true });
 
   // #13: a webchat turn was reported to show the reply twice (streamed, then again as a completed block). Closed with
   // no plugin change: the host sets the final text from the result once. The Control UI's path is `chat.send`; what
@@ -158,15 +163,24 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
       const [year, month, patch] = openclawVersion();
       if (year * 10_000 + month * 100 + patch < 20_261_009) return ctx.skip();
       const id = shortId();
+      // Turns start only once the Gateway applied the setting (issue #136: on 2026.10.3 it does so after `config set`
+      // returned). `tools.effective` does not show this setting, so the wait reads the Gateway's reload line.
+      const setFrom = gatewayLog(file.gateway).length;
       configure({ "tools.fs.workspaceOnly": true });
       try {
+        const set = await waitConfigApplied(file.gateway, setFrom, "tools.fs.workspaceOnly");
+        expect(set.held, `the Gateway did not apply tools.fs.workspaceOnly:\n${set.lines}`).toBe(true);
         const { replies, named, modes, methods, configDir } = await twoTurnsWithoutExec(explicitKey(`regression-wso-${id}`), id);
         expect(replies).toEqual([`ask${id}`, "mode:agent"]);
         expect(named, named.join(",")).toEqual(expect.arrayContaining(["write", "edit"]));
         expect(modes, methods).toEqual(["agent"]);
         expect(configDir, methods).toBe(join(cursorHome(), "profiles", "restricted"));
       } finally {
+        const unsetFrom = gatewayLog(file.gateway).length;
         openclaw(["config", "unset", "tools.fs.workspaceOnly"]);
+        // The next scenarios of the file share this Gateway: never leave them running under the setting.
+        const unset = await waitConfigApplied(file.gateway, unsetFrom, "tools.fs.workspaceOnly");
+        if (!unset.held) throw new Error(`tools.fs.workspaceOnly was unset, but the Gateway did not apply that; later scenarios would run under it:\n${unset.lines}`);
       }
     },
     REGRESSION_TIMEOUT_MS,
@@ -179,8 +193,17 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
       const key = explicitKey(`regression-readonly-${id}`);
       const patched = gatewayCall(file.gateway.port, "sessions.patch", { key, execHost: "node" });
       expect(patched?.entry?.execHost, JSON.stringify(patched)).toBe("node");
+      const changesFiles = (ids: string[]) => ids.some((tool) => MUTATING_HOST_TOOLS.includes(tool));
+      // Before the deny the session has a tool that changes files, so the wait below waits for the deny itself.
+      const before = effectiveToolIds(file.gateway.port, key);
+      expect(changesFiles(before.ids), before.error ?? before.ids.join(", ")).toBe(true);
       configure({ "tools.deny": [...MUTATING_HOST_TOOLS] });
       try {
+        // The Gateway applies the deny on its own, after a debounce, once `config set` returned: a turn sent at once
+        // can still get the old tool list, with OpenClaw's `file_write`, and so mode `agent` (issue #136, seen on
+        // 2026.10.3 in CI). Wait until the Gateway's runtime config denies every such tool.
+        const denied = await waitEffectiveTools(file.gateway.port, key, (ids) => !changesFiles(ids));
+        expect(denied.held, denied.error ?? `still offered: ${denied.ids.filter((tool) => MUTATING_HOST_TOOLS.includes(tool)).join(", ")}`).toBe(true);
         const logFrom = file.fakeLines().length;
         const sent = await chatSend(file.gateway.port, key, `[[mode]] ro${id}`);
         const finals = sent.frames.filter((frame) => frame.payload?.state === "final");
@@ -195,6 +218,9 @@ describeRegression("Gateway scenarios: replies, prompts, and errors of a turn", 
         expect(prompt && promptText(prompt)).not.toMatch(/does not make this chat or this session read-only/);
       } finally {
         openclaw(["config", "unset", "tools.deny"]);
+        // The next scenarios of the file share this Gateway: never leave them running under the deny.
+        const back = await waitEffectiveTools(file.gateway.port, key, changesFiles);
+        if (!back.held) throw new Error(`tools.deny was unset, but the Gateway still offers no tool that changes files; later scenarios would run under the deny: ${back.error ?? back.ids.join(", ")}`);
       }
     },
     REGRESSION_TIMEOUT_MS,

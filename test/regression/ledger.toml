@@ -590,3 +590,20 @@ tests = [
   { file = "test/live-tier.test.ts", name = "records a describe whose beforeAll failed as a file error, a skip's reason, a retried test's first error, and no key in any message", tier = "unit", reproduces = false },
 ]
 no_test_reason = "the first-try failure did not reproduce (P7 passed 12 of 12 first tries before and after backlog 52); the tries reporter now records the next one's error"
+
+# Release dry run 46779634792 (round 5, OpenClaw 2026.10.3): the read-only #102 scenario wrote `tools.deny` and sent
+# its turn at once. The Gateway applies a `tools.*` change by a hot reload after its watcher's 300 ms debounce (0.3 s
+# after `config set` returned, measured on 2026.10.3); the CI turn ended 0.6 s after `chat.send`, so it most likely
+# ran with the old tool list, which holds `file_write`, and the plugin rightly picked mode `agent` for it. No plugin
+# or host defect: the scenario now waits until `tools.effective` lists no tool that changes files, and the other
+# scenarios that change `tools.*` wait for the Gateway too (backlog 55).
+[[bug]]
+issue = 136
+title = "The read-only #102 Gateway scenario sends its turn before the Gateway applies tools.deny"
+family = "scenario-config-reload-race"
+tier = "gateway"
+fixed = false
+tests = [
+  { file = "test/regression/gateway/reply-prompt.regression.test.ts", name = "#102: a turn without `exec` and without any tool that changes files gets no note and stays in mode `ask`", tier = "gateway", reproduces = false },
+]
+no_test_reason = "the race could not be forced here (a turn sent the moment the config file held the deny still reached the fake 0.7 s after the reload); the evidence is the CI log (the turn ended 0.6 s after chat.send) and the measured reload delay (0.29 s after config set returned on 2026.10.3)"
