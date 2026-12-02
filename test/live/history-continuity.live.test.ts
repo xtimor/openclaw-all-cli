@@ -3,7 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, gatewayLogFile, openclaw, openclawAtLeast2026_11, startGateway, startMockApi, waitFor, type MockApi, type TestGateway } from "./harness.ts";
+import {
+  ISOLATED_STATE_DIR,
+  LIVE_TIMEOUT_MS,
+  REPLAYS_SWITCH_HISTORY_FROM,
+  describeLive,
+  gatewayLogFile,
+  openclaw,
+  openclawAtLeast2026_11,
+  openclawReplaysSwitchHistory,
+  replayedHistories,
+  startGateway,
+  startMockApi,
+  waitFor,
+  type MockApi,
+  type TestGateway,
+} from "./harness.ts";
 
 const PORT = 18_913;
 const PROFILE = "cursor-cli:manual";
@@ -14,7 +29,8 @@ const HISTORY_OPENER = "Continue this conversation using the OpenClaw transcript
 // model behind one isolated Gateway; needs `npm run dev:install` and CURSOR_API_KEY. The evidence of what the host did
 // with the history: the prompt Cursor got, as its chat store keeps it (the host's history prompt opens with
 // HISTORY_OPENER), and the host log (`auth-unknown`; OpenClaw 2026.10 also logs `cli exec: ... historyPrompt=...`, which
-// 2026.11 no longer writes).
+// 2026.11 no longer writes). OpenClaw 2026.12.1 replays the history across a switch from an API model, with or without a
+// profile (REPLAYS_SWITCH_HISTORY_FROM, issues #144-#146): (a) and (b) check the rule of the version under test.
 describeLive("chat continuity across a model switch (P15)", () => {
   const root = mkdtempSync(join(tmpdir(), "oac-live-history-"));
   const requestLog = join(root, "mock-requests.jsonl");
@@ -97,6 +113,33 @@ describeLive("chat continuity across a model switch (P15)", () => {
     if (logsHistoryPrompt()) expect(cursorExecLines(turn.log).at(-1)).toContain("historyPrompt=none");
   }
 
+  /**
+   * The answer to the switched turn's question, by the host's rule for this version. Before REPLAYS_SWITCH_HISTORY_FROM
+   * the host refuses the history across the switch, so the model must read it with `sessions_history` (the plugin's
+   * continuity note points there) and the new chat holds no history prompt. From it on (issues #144, #146) the host
+   * replays the transcript into the new chat: the one new chat holds the host's history prompt, the fact is inside that
+   * replayed history (one stored record, read with `replayedHistories`, so the model's reply cannot satisfy it), and the
+   * host logs no refusal. The reply carries the fact either way.
+   */
+  function expectSwitchedHistory(turn: Turn, before: Set<string>, fact: string) {
+    expect(turn.reply).toContain(fact);
+    if (!openclawReplaysSwitchHistory()) {
+      expect(turn.tools.some((name) => name.endsWith("sessions_history"))).toBe(true);
+      expectNoHistoryPrompt(turn, before);
+      return;
+    }
+    const opened = newChatsHolding(before, QUESTION_TEXT);
+    expect(opened, `new chats holding the question: ${JSON.stringify(opened)}`).toHaveLength(1);
+    expect(chatHolds(opened[0]!, HISTORY_OPENER), `OpenClaw ${REPLAYS_SWITCH_HISTORY_FROM}+: the switched turn's chat lacks the host's history prompt`).toBe(true);
+    const histories = replayedHistories(join(chatStore, opened[0]!));
+    expect(histories.length, "the host's replayed history is in the chat's store as one record").toBeGreaterThan(0);
+    expect(
+      histories.some((history) => history.includes(fact)),
+      `the host's replayed history (from its opener to </conversation_history>) carries the earlier turn's fact: ${JSON.stringify(histories.map((history) => history.slice(0, 400)))}`,
+    ).toBe(true);
+    expect(turn.log, "the host refused the history across the switch").not.toMatch(/history refused across auth boundary/);
+  }
+
   /** The pids in the plugin's pid locks (`<home>/pids/<pid>.json`). */
   const lockedPids = (dir: string): number[] =>
     (existsSync(dir) ? readdirSync(dir) : [])
@@ -147,7 +190,7 @@ describeLive("chat continuity across a model switch (P15)", () => {
   let switchedChat: { id: string; fact: string; question: string; reply: string } | undefined;
 
   it(
-    "(a) without a profile, a cursor-cli turn after an API turn reads the earlier turn with sessions_history",
+    "(a) without a profile, a cursor-cli turn after an API turn reads the earlier turn: with sessions_history, or from OpenClaw 2026.12.1 on in the host's history prompt",
     () => {
       const id = sessionId("a");
       const fact = word("KIWI");
@@ -156,9 +199,7 @@ describeLive("chat continuity across a model switch (P15)", () => {
       const before = chats();
       const second = ask("cursor-cli/auto", id, question);
       expect(second.status, second.raw).toBe(0);
-      expect(second.reply).toContain(fact);
-      expect(second.tools.some((name) => name.endsWith("sessions_history"))).toBe(true);
-      expectNoHistoryPrompt(second, before);
+      expectSwitchedHistory(second, before, fact);
       switchedChat = { id, fact, question, reply: second.reply };
     },
     LIVE_TIMEOUT_MS * 2,
@@ -197,7 +238,7 @@ describeLive("chat continuity across a model switch (P15)", () => {
   );
 
   it(
-    "(b) with a cursor-cli api_key profile, a switch still reads history with sessions_history, and the host still refuses reseed",
+    "(b) with a cursor-cli api_key profile, a switch reads history as without one: the host refuses reseed and the model calls sessions_history, or from OpenClaw 2026.12.1 on the host replays it",
     () => {
       const add = openclaw(["models", "auth", "paste-api-key", "--provider", "cursor-cli"], {
         input: `${process.env.CURSOR_API_KEY}\n`,
@@ -211,10 +252,8 @@ describeLive("chat continuity across a model switch (P15)", () => {
       const before = chats();
       const second = ask("cursor-cli/auto", id, question);
       expect(second.status, second.raw).toBe(0);
-      expect(second.reply).toContain(fact);
-      expect(second.tools.some((name) => name.endsWith("sessions_history"))).toBe(true);
-      expect(second.log).toContain("reason=auth-unknown");
-      expectNoHistoryPrompt(second, before);
+      if (!openclawReplaysSwitchHistory()) expect(second.log).toContain("reason=auth-unknown");
+      expectSwitchedHistory(second, before, fact);
     },
     LIVE_TIMEOUT_MS * 2,
   );

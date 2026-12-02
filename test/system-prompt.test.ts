@@ -88,6 +88,26 @@ describe("system prompt delivery (P12)", () => {
     expect(sent[0]).toBe(`${systemPromptBlock(S)}\n\n${CONTINUITY_NOTE}\n\nsay:pong`);
   });
 
+  it.each([
+    ["2026.10.3", true],
+    ["2026.11.13", true],
+    ["2026.12.1-beta.1", true],
+    ["2026.12.1", false],
+    ["2026.12.2-beta.1", false],
+  ])("on OpenClaw %s, the fresh chat's continuity note says other models' earlier turns are missing: %s (follow-up to #144, #146)", async (hostVersion, denies) => {
+    const { agentDir, log } = fresh("note");
+    await turn(agentDir, log, "say:pong", { backend: buildCliBackend(cursorAdapter, { settings: {}, hostVersion }), env: { [MCP_CONFIG_TEST_KEY]: settings } });
+    const sent = rawPrompts(log);
+    expect(sent).toHaveLength(1);
+    // From the 2026.12.1 release on the host replays earlier turns into a fresh chat, so the note must not deny them;
+    // nothing shows that a 2026.12.1 prerelease does. Turns answered between the chat's turns stay out of it either way.
+    expect(sent[0]!.includes("before this chat started or between your turns, are not in your context")).toBe(denies);
+    if (!denies) expect(sent[0]).toContain("turns they answer between your turns are not in your context.");
+    expect(sent[0]).toContain("This chat is part of an OpenClaw conversation.");
+    expect(sent[0]).toContain('read the conversation with the OpenClaw tool `sessions_history` (sessionKey "current")');
+    expect(sent[0]).toMatch(/\n\nsay:pong$/);
+  });
+
   it("sends the block verbatim once the system prompt is trimmed", async () => {
     const { agentDir, log } = fresh("trim");
     await turn(agentDir, log, "say:pong", { systemPrompt: `\n  ${S}  \n\n` });

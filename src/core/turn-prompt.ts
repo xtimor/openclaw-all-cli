@@ -3,13 +3,26 @@ import { SYSTEM_PROMPT_TRANSPORT_MARKER, neutralizeBlockMarkers } from "./system
 import type { ExecutionMode } from "./ports.ts";
 import type { ExecuteContext } from "./sdk-types.ts";
 
+/** The note's last sentence: where to read what the model cannot see, under OpenClaw's policy. */
+const READ_HISTORY =
+  'When the user refers to something you cannot see here, read the conversation with the OpenClaw tool `sessions_history` (sessionKey "current") before you answer, if that tool is available.';
+
 /**
- * AD-2, AD-5: names OpenClaw and its tool, never a CLI. The host refuses to copy history across
- * an auth boundary, so the model reads it through a tool that stays under OpenClaw's policy.
+ * AD-2, AD-5: names OpenClaw and its tool, never a CLI. Before OpenClaw 2026.12.1 the host refuses to copy history
+ * across an auth boundary, so the model reads it through a tool that stays under OpenClaw's policy.
  */
 export const CONTINUITY_NOTE =
   "[OpenClaw] This chat is part of an OpenClaw conversation. Turns answered by other models, before this chat started or between your turns, are not in your context. " +
-  'When the user refers to something you cannot see here, read the conversation with the OpenClaw tool `sessions_history` (sessionKey "current") before you answer, if that tool is available.';
+  READ_HISTORY;
+
+/**
+ * The note on a host that replays its transcript into a fresh CLI chat (OpenClaw 2026.12.1 and later, issues #144 and
+ * #146): the earlier turns may follow in the host's history prompt, so the note does not deny them. Turns answered
+ * between this chat's turns are still not in the chat: the host replays history only into a fresh chat.
+ */
+export const CONTINUITY_NOTE_WITH_REPLAY =
+  "[OpenClaw] This chat is part of an OpenClaw conversation. Turns answered by other models before this chat started may follow as OpenClaw's history; turns they answer between your turns are not in your context. " +
+  READ_HISTORY;
 
 /**
  * An argument the backend's `resolveExecutionArgs` appends when the host serves its own `exec` for

@@ -16,14 +16,16 @@ export const STUB_EXEC_TOOL = "exec";
 /**
  * A stand-in for OpenClaw's per-run loopback MCP endpoint: MCP over HTTP with JSON replies and
  * one tool, `oac_echo`, that answers `echo:<text>`. With `execTool` it also offers `exec`, which
- * answers `stub-exec-ran:<command>` without running anything. It records every request with its headers.
+ * answers `stub-exec-ran:<command>` without running anything, and with `processTool` the name `process` (listed only,
+ * never called: it tells the plugin that the turn can poll a command run in the background). It records every request
+ * with its headers.
  *
  * The stub `exec` takes optional test knobs beside `command`: `delayMs` waits before the answer,
  * `keepaliveMs` writes a `\n` frame at that interval while it waits (like the host's keepalive),
  * and `hang` never answers. `closed()` counts calls whose client hung up before the answer, and
  * `maxInFlight()` is the most exec calls running at once.
  */
-export async function startStubMcpHost(options: { execTool?: boolean } = {}) {
+export async function startStubMcpHost(options: { execTool?: boolean; processTool?: boolean } = {}) {
   const requests: StubRequest[] = [];
   let closed = 0;
   let inFlight = 0;
@@ -73,6 +75,15 @@ export async function startStubMcpHost(options: { execTool?: boolean } = {}) {
                       name: STUB_EXEC_TOOL,
                       description: "Runs a shell command on the host and returns its output.",
                       inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+                    },
+                  ]
+                : []),
+              ...(options.processTool
+                ? [
+                    {
+                      name: "process",
+                      description: "Polls a command exec runs in the background.",
+                      inputSchema: { type: "object", properties: { action: { type: "string" } }, required: ["action"] },
                     },
                   ]
                 : []),

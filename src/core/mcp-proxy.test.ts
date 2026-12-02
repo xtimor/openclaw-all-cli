@@ -316,6 +316,8 @@ describe("startMcpProxy", () => {
       const { target, state } = await silentHost();
       const p = await proxy({ callDeadlineMs: 150 });
       p.setTarget({ url: target.url, headers: {} });
+      // The turn offers `process`, which polls a command run in the background.
+      p.setBackgroundTool(true);
       const startedAt = Date.now();
       const res = await call(p, { body: toolCall() });
       const body = await textOf(res);
@@ -327,6 +329,25 @@ describe("startMcpProxy", () => {
       expect(body.result.content[0]!.text).toMatch(/stopped/);
       expect(body.result.content[0]!.text).toMatch(/background/);
       expect(await closedSoon(state)).toBe(true);
+    });
+
+    it("advises the background only when the turn offers the process tool, else says not to run the call again (issue #150)", async () => {
+      const texts: string[] = [];
+      for (const offered of [undefined, false, true]) {
+        const { target } = await silentHost();
+        const p = await proxy({ callDeadlineMs: 150 });
+        p.setTarget({ url: target.url, headers: {} });
+        if (offered !== undefined) p.setBackgroundTool(offered);
+        texts.push((await textOf(await call(p, { body: toolCall() }))).result.content[0]!.text);
+      }
+      const [unset, without, withProcess] = texts as [string, string, string];
+      for (const text of [unset, without]) {
+        expect(text).toMatch(/longer than \d+ seconds/);
+        expect(text).toMatch(/stopped/);
+        expect(text).toMatch(/do not run it again/);
+        expect(text).not.toMatch(/process tool|yieldMs|poll/);
+      }
+      expect(withProcess).toMatch(/poll it with the process tool/);
     });
 
     it("also answers when the host already started the response with keepalive frames", async () => {

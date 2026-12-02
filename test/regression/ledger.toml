@@ -636,3 +636,137 @@ fixed = false
 tests = [
   { file = "test/live/permission-routing.live.test.ts", name = "falls back to OpenClaw exec when the native shell is denied, in the production home with OpenClaw serving exec", tier = "live", reproduces = true },
 ]
+
+# Release dry run round 6 (run 46855260646), the first on OpenClaw 2026.12.1: five live checks expected the host to
+# refuse its history when a session switches to cursor-cli with no known Cursor account. 2026.12.1 replays the
+# transcript into the fresh Cursor chat instead (`admitCliHistoryAccount`), with or without a profile, and so a lost
+# chat's fresh retry runs too. A host change, no plugin change: the checks assert each version's rule
+# (REPLAYS_SWITCH_HISTORY_FROM in the live harness), and a Gateway scenario pins it with the fake (backlog 66).
+[[bug]]
+issue = 144
+title = "On OpenClaw 2026.12.1 history-continuity (a) finds no sessions_history call: the host replays the history across the switch"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(a) without a profile, a cursor-cli turn after an API turn reads the earlier turn: with sessions_history, or from OpenClaw 2026.12.1 on in the host's history prompt", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/model-switch-history.regression.test.ts", name = "#144/#146: a cursor-cli turn after an API turn gets the host's history prompt from OpenClaw 2026.12.1 on, and none before, without and with a cursor-cli api_key profile", tier = "gateway", reproduces = false },
+  { file = "test/system-prompt.test.ts", name = "the fresh chat's continuity note says other models' earlier turns are missing", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 145
+title = "On OpenClaw 2026.12.1 history-continuity (d) fails because (a), which it needs, fails"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(d) an API turn after cursor-cli turns carries their user and assistant text", tier = "live", reproduces = true },
+]
+
+[[bug]]
+issue = 146
+title = "On OpenClaw 2026.12.1 history-continuity (b) finds no sessions_history call and no auth-unknown refusal with a profile"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/history-continuity.live.test.ts", name = "(b) with a cursor-cli api_key profile, a switch reads history as without one: the host refuses reseed and the model calls sessions_history, or from OpenClaw 2026.12.1 on the host replays it", tier = "live", reproduces = true },
+  { file = "test/regression/gateway/model-switch-history.regression.test.ts", name = "#144/#146: a cursor-cli turn after an API turn gets the host's history prompt from OpenClaw 2026.12.1 on, and none before, without and with a cursor-cli api_key profile", tier = "gateway", reproduces = false },
+  { file = "test/system-prompt.test.ts", name = "the fresh chat's continuity note says other models' earlier turns are missing", tier = "unit", reproduces = false },
+]
+
+[[bug]]
+issue = 147
+title = "On OpenClaw 2026.12.1 a chat Cursor lost no longer fails: the host's fresh retry answers from its history"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/session-resume.live.test.ts", name = "resumes through the real OpenClaw, and reports a chat Cursor lost as session_expired: the turn fails, or from OpenClaw 2026.12.1 on the host's fresh retry answers from its history", tier = "live", reproduces = true },
+]
+
+[[bug]]
+issue = 148
+title = "On OpenClaw 2026.12.1 the success-signal live test finds no sessions_history call: the host replays the API turn"
+family = "switch-history-replay"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/success-signal.live.test.ts", name = "answers from an earlier API turn, runs OpenClaw's exec, streams, reports usage, runs beside a second agent, and writes nothing into a workspace", tier = "live", reproduces = true },
+]
+
+# Same run: the call-limit row passed only on its third try; the first ended with an empty reply. The plugin's tool
+# error for a call stopped at 55 s always advised the background and the process tool, which the row denies, so the
+# model ran the command again and looked for a tool it did not have until the 240 s turn timeout. The error now
+# advises the background only when the turn's tool list has `process` (backlog 67).
+[[bug]]
+issue = 150
+title = "A stopped exec call tells the model to poll with the process tool even when the turn has none"
+family = "call-deadline-advice"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/exec-tool.live.test.ts", name = "stops a foreground command that runs past Cursor's 60 s call limit, instead of leaving it running", tier = "live", reproduces = true },
+  { file = "test/exec-tool.test.ts", name = "tells the model not to run a stopped exec call again, and names no process tool, when the turn offers exec without process (issue #150)", tier = "unit", reproduces = false },
+  { file = "src/core/mcp-proxy.test.ts", name = "advises the background only when the turn offers the process tool, else says not to run the call again (issue #150)", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "sets the call deadline's background advice from each turn's tool list, also on a warm process whose list gains or loses process (issue #150)", tier = "unit", reproduces = false },
+]
+
+# Same run: exec-tool's plain row passed only on a retry again (after #137); the first reply held the workspace but not
+# the script's secret. Asked for "what the command printed", the model (Auto on OpenClaw 2026.12.1) retells the output
+# and can drop the value; the relayed tool result was complete. The row's prompt now asks for the output exactly as
+# printed (backlog 68).
+[[bug]]
+issue = 149
+title = "The exec-tool plain live test passes only on a retry: the reply retells the command's output instead of quoting it"
+family = "exec-reply-fidelity"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/exec-tool.live.test.ts", name = "runs a command through OpenClaw exec in the workspace, while Cursor's home still denies Shell", tier = "live", reproduces = true },
+]
+
+# Release dry run round 6 (run 46855260646, OpenClaw 2026.12.1, the new latest): four Control UI scenarios waited 30 s for
+# the Models page's "Connect provider" / "Add account" button and failed. 2026.12.1 dropped that page-level button and lists
+# the providers on the page ("Add a provider", one "Connect: <provider label>" button each, the rest behind "Show all");
+# the plugin's key flow works there unchanged. The scenarios reach the provider list that way from 2026.12 (backlog 58).
+[[bug]]
+issue = 140
+title = "On OpenClaw 2026.12.1 the Remove key UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/key-actions.regression.test.ts", name = "Remove key: the card's Remove key empties its key line and the auth store", tier = "ui", reproduces = true },
+]
+
+[[bug]]
+issue = 141
+title = "On OpenClaw 2026.12.1 the #36 UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#36: the Connect provider dialog names the provider OAC / Cursor-CLI, never a bare Cursor CLI", tier = "ui", reproduces = true },
+]
+
+[[bug]]
+issue = 142
+title = "On OpenClaw 2026.12.1 the #39 UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#39: a key saved through Connect provider in the browser shows on the provider card with Remove key, not Not configured", tier = "ui", reproduces = true },
+]
+
+[[bug]]
+issue = 143
+title = "On OpenClaw 2026.12.1 the #98 UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#98: a key cursor-agent refuses is reported invalid in Connect provider and not saved, and the card does not show the provider as signed in", tier = "ui", reproduces = true },
+]

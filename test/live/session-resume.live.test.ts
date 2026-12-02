@@ -7,7 +7,20 @@ import { homeDirFor } from "../../src/core/home.ts";
 import { createExecute } from "../../src/core/execute.ts";
 import type { CliAdapter, CliSession, NormalizedEvent, OpenParams } from "../../src/core/ports.ts";
 import type { ExecuteContext } from "../../src/core/sdk-types.ts";
-import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, liveHostEnv, makeLiveSession, openclaw, openclawAtLeast2026_11, replyLines, waitFor } from "./harness.ts";
+import {
+  ISOLATED_STATE_DIR,
+  LIVE_TIMEOUT_MS,
+  REPLAYS_SWITCH_HISTORY_FROM,
+  describeLive,
+  liveHostEnv,
+  makeLiveSession,
+  openclaw,
+  openclawAtLeast2026_11,
+  openclawReplaysSwitchHistory,
+  replayedHistories,
+  replyLines,
+  waitFor,
+} from "./harness.ts";
 
 // Parity rows P4 (warm process), P5 (resume), and P18 (side questions). Real cursor-agent through
 // `createExecute`, the way the host drives it: one execute per run, a live-session handle per
@@ -229,7 +242,7 @@ describeLive("session resume, live-process reuse, and side questions (P4, P5, P1
   );
 
   it(
-    "resumes through the real OpenClaw, and fails a chat Cursor lost as session_expired",
+    "resumes through the real OpenClaw, and reports a chat Cursor lost as session_expired: the turn fails, or from OpenClaw 2026.12.1 on the host's fresh retry answers from its history",
     () => {
       // Each `openclaw agent --local` run is a new process, as after a Gateway restart; the host
       // stores the Cursor session ID the plugin reported and resumes it. Needs `npm run dev:install`.
@@ -265,17 +278,36 @@ describeLive("session resume, live-process reuse, and side questions (P4, P5, P1
       expect(added(), "the second run resumes the chat and opens no new one").toEqual(opened);
       expect(holds(opened[0]!, "What code word did I ask you to remember?"), "the resumed chat holds the second prompt").toBe(true);
 
-      // Cursor loses the chat (a deleted or foreign one): the turn fails, clearly, with no fresh chat.
-      // The chat is the one session directory the first run added to the agent's home.
+      // Cursor loses the chat (a deleted or foreign one): the plugin reports it as session_expired, and the host clears
+      // the binding. The chat is the one session directory the first run added to the agent's home.
       const lost = added();
       expect(lost).toHaveLength(1);
       rmSync(join(sessions, lost[0]!), { recursive: true, force: true });
       const third = ask(ASK);
-      expect(third.status).not.toBe(0);
       const output = third.stderr + third.stdout;
       expect(output).toMatch(/CLI session not found/);
       expect(output).toMatch(/reason=session_expired/);
-      expect(replyLines(third.stdout).join("\n")).not.toContain("PELICAN-42");
+      if (!openclawReplaysSwitchHistory()) {
+        // The host has no history prompt for a session without a known account, so it retries nothing: the turn
+        // fails, clearly, with no fresh chat.
+        expect(third.status).not.toBe(0);
+        expect(replyLines(third.stdout).join("\n")).not.toContain("PELICAN-42");
+        return;
+      }
+      // From OpenClaw 2026.12.1 on the host replays the transcript for such a session too (issue #147), so it retries
+      // the turn in one fresh chat that holds its history prompt, and the reply comes from that history.
+      expect(third.status, output).toBe(0);
+      expect(output).toMatch(/cli session recovery retry: provider=cursor-cli reason=session_expired/);
+      expect(replyLines(third.stdout).join("\n")).toContain("PELICAN-42");
+      const fresh = added();
+      expect(fresh, `OpenClaw ${REPLAYS_SWITCH_HISTORY_FROM}+: the fresh retry opens one new chat`).toHaveLength(1);
+      expect(fresh[0], "the fresh retry resumed the lost chat").not.toBe(lost[0]);
+      const histories = replayedHistories(join(sessions, fresh[0]!));
+      expect(histories.length, "the fresh chat holds the host's history prompt").toBeGreaterThan(0);
+      expect(
+        histories.some((history) => history.includes("PELICAN-42")),
+        `the host's replayed history carries the first turn's code word: ${JSON.stringify(histories.map((history) => history.slice(0, 400)))}`,
+      ).toBe(true);
     },
     LIVE_TIMEOUT_MS * 2,
   );

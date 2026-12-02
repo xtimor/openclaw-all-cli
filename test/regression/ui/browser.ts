@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Browser, BrowserContext, Locator, Page } from "playwright";
+import { openclawVersion } from "../harness.ts";
 
 /**
  * Browser helpers for the Control UI regression tier (epic-regression-gate ticket 4.6): Playwright's Chromium against
@@ -10,9 +11,11 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright";
  * a check reads such an icon by the URL the page asked for, never by its pixels. A failing check leaves a screenshot
  * and the page's text in `uiArtifactDir()`, and every assertion message names that screenshot.
  *
- * Selectors are visible text and roles (and OpenClaw's `data-provider-id` to scope one provider's card); never the
- * hashed names in OpenClaw's bundle. Labels differ between OpenClaw versions (2026.10.x "Connect provider", "Test
- * connection", "Remove key"; 2026.11.x "Add account", "Test access", "Sign out of <account>?"): the helpers accept both.
+ * Selectors are visible text and roles (and OpenClaw's `data-provider-id` to scope one provider's card, and
+ * `data-models-catalog-provider` to read the 2026.12.x provider list); never the hashed names in OpenClaw's bundle. Labels
+ * differ between OpenClaw versions (2026.10.x "Connect provider", "Test connection", "Remove key"; 2026.11.x and later
+ * "Add account", "Test access", "Sign out of <account>?"): the helpers accept both. Where the provider list is differs too
+ * (`listsProvidersOnPage`).
  *
  * Playwright is imported only when a browser starts, so `npm test` (where the tier is skipped) never loads it.
  */
@@ -187,13 +190,43 @@ export async function modalText(ui: UiPage): Promise<string> {
 }
 
 /**
- * Opens the Models page and its Connect provider dialog (2026.10.x: the page's "Connect provider"; 2026.11.x: "Add
- * account"), the page-level button, not a card's (which skips the provider list). Returns the dialog's text once it
- * lists providers (the plugin's group, or after 30 s whatever it shows). The dialog is modal, so the helpers below find
- * its controls by text on the page.
+ * Whether the Models page lists the providers to connect on the page itself (OpenClaw 2026.12 and later) rather than in
+ * a dialog behind a page-level button (2026.10.x "Connect provider", 2026.11.x "Add account"). 2026.12.1 dropped that
+ * button (2026.11.13's `model-providers-page-*.js` has it as `modelProviders.login.action` calling `onConnectProvider()`;
+ * 2026.12.1's has no such button) and lists the providers in its "Add a provider" catalog (`modelProviders.catalog.*`):
+ * one item per provider (`data-models-catalog-provider=<id>`) with a "Connect" button named "Connect: <provider label>",
+ * only the popular ones until "Show all <n> providers" is pressed. A provider with one sign-in method (this plugin's)
+ * opens the dialog on that method at once, with no method list.
+ */
+export function listsProvidersOnPage(): boolean {
+  const [year, month] = openclawVersion();
+  return year > 2026 || (year === 2026 && month >= 12);
+}
+
+/** The 2026.12.x provider list's Connect button for the plugin's group. */
+const connectGroupButton = (ui: UiPage): Locator => ui.page.getByRole("button", { name: `Connect: ${GROUP_LABEL}`, exact: true });
+
+/**
+ * Opens the Models page and its list of providers to connect, and returns that list's text once it lists the plugin's
+ * group (or after 30 s whatever it shows). Before 2026.12 the list is the Connect provider dialog (2026.10.x: the page's
+ * "Connect provider"; 2026.11.x: "Add account"), opened by the page-level button, not a card's (which skips the provider
+ * list); the dialog is modal, so the helpers below find its controls by text on the page. From 2026.12 the list is the
+ * page's "Add a provider" catalog (`listsProvidersOnPage`), always shown in full ("Show all <n> providers" is pressed
+ * whenever it is there, even when the plugin's group is among the popular ones), and no dialog is open yet. `chooseProvider`
+ * then picks the plugin's group in either.
  */
 export async function openConnectDialog(ui: UiPage): Promise<string> {
   await ui.page.goto(ui.url("/model-providers"), { waitUntil: "load" });
+  if (listsProvidersOnPage()) {
+    const showAll = ui.page.getByRole("button", { name: /^Show all \d+ providers$/ }).first();
+    // The list renders once the Gateway's auth status is in: the plugin's group is either shown or behind "Show all".
+    // "Show all" is always pressed when present, so the list returned is the whole catalog (#36 checks every provider in
+    // it for a bare Cursor CLI name, not only the popular ones).
+    await pollUntil(async () => (await connectGroupButton(ui).count()) + (await showAll.count()), (count) => count > 0, 30_000);
+    if ((await showAll.count()) > 0) await showAll.click();
+    const items = ui.page.locator("[data-models-catalog-provider]");
+    return pollUntil(async () => (await items.allInnerTexts().catch(() => [] as string[])).join("\n"), (text) => text.includes(GROUP_LABEL), 30_000);
+  }
   const open = ui.page.getByRole("button", { name: /^(Connect provider|Add account)$/ }).first();
   await open.waitFor({ timeout: 30_000 });
   await open.click();
@@ -204,12 +237,24 @@ export async function openConnectDialog(ui: UiPage): Promise<string> {
 const SAVE_OUTCOME = /accepted the key|says the key is invalid|could not be checked|did not return a credential profile|could not finish|failed|error/i;
 
 /**
- * In an open Connect provider dialog: picks the plugin's group and its API key method, enters `key`, submits, and
- * waits (up to 90 s) until the dialog shows how the save ended. Returns that dialog text (or what it showed last).
+ * In the provider list `openConnectDialog` opened: picks the plugin's group, which shows its sign-in method. Before 2026.12
+ * that is the group's entry in the dialog; from 2026.12 the group's "Connect" button in the page's list, which opens the
+ * dialog on the plugin's one method.
+ */
+export async function chooseProvider(ui: UiPage): Promise<void> {
+  if (listsProvidersOnPage()) await connectGroupButton(ui).click();
+  else await ui.page.getByText(GROUP_LABEL, { exact: true }).first().click();
+}
+
+/**
+ * In the provider list `openConnectDialog` opened: picks the plugin's group (`chooseProvider`) and its API key method,
+ * enters `key`, submits, and waits (up to 90 s) until the dialog shows how the save ended. Returns that dialog text (or
+ * what it showed last).
  */
 export async function submitKey(ui: UiPage, key: string): Promise<string> {
-  await ui.page.getByText(GROUP_LABEL, { exact: true }).first().click();
-  await ui.page.getByText(METHOD_LABEL, { exact: true }).last().click();
+  await chooseProvider(ui);
+  // From 2026.12 the dialog opens on the method itself (it is the dialog's title): there is no method to pick.
+  if (!listsProvidersOnPage()) await ui.page.getByText(METHOD_LABEL, { exact: true }).last().click();
   const field = ui.page.getByRole("textbox", { name: METHOD_LABEL });
   await field.waitFor({ timeout: 30_000 });
   await field.fill(key);

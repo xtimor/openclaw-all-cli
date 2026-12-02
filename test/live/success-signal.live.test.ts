@@ -10,8 +10,11 @@ import {
   LIVE_TIMEOUT_MS,
   describeLive,
   hostRunScratch,
+  keepAgentEntries,
   openclaw,
   openclawAsync,
+  openclawReplaysSwitchHistory,
+  replayedHistories,
   startGateway,
   startMockApi,
   waitFor,
@@ -34,8 +37,9 @@ const TRIES = 3;
 // The spec's success signal, as one scenario on a real Gateway (the epic's done-when), and AD-7:
 //  1. an API-model turn tells agent A a code word;
 //  2. a `cursor-cli` turn on the same OpenClaw chat answers with it (OpenClaw's `sessions_history` through the
-//     MCP proxy), runs a shell command through OpenClaw's `exec`, and streams: the Gateway's operator stream
-//     carries `chat` deltas of that run before its final;
+//     MCP proxy; from OpenClaw 2026.12.1 on, the host's history prompt in A's new chat instead, issue #148), runs a
+//     shell command through OpenClaw's `exec`, and streams: the Gateway's operator stream carries `chat` deltas of
+//     that run before its final;
 //  3. its usage on the transcript is Cursor's own ledger numbers;
 //  4. agent B, another agent with its own Cursor home, runs a turn at the same time and gets its own answer;
 //  5. a resumed turn of A still knows the code word;
@@ -51,6 +55,7 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
   let requestLog = "";
   const prior = new Map<string, string | undefined>();
   const agentsAdded: string[] = [];
+  let restoreAgentEntries: (() => void) | undefined;
   const stamp = Date.now();
 
   const workspaceOf = (agent: string) => join(root, `workspace-${agent}`);
@@ -156,6 +161,7 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
     // The plugin loads at Gateway startup only when the config names it (OpenClaw #148584).
     expect(openclaw(["config", "set", "agents.defaults.model.primary", "cursor-cli/auto"]).status).toBe(0);
     // Two agents, each with its own workspace under the test's temp root.
+    restoreAgentEntries = keepAgentEntries();
     for (const agent of [AGENT_A, AGENT_B]) {
       mkdirSync(workspaceOf(agent), { recursive: true });
       const added = openclaw(["agents", "add", agent, "--non-interactive", "--workspace", workspaceOf(agent), "--model", "cursor-cli/auto"]);
@@ -171,17 +177,21 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
 
   // Leave nothing behind: the watcher, the Gateway, the agents, the config keys, the mock, the temp dir.
   afterAll(async () => {
-    watcher?.close();
-    await gateway?.stop();
-    for (const agent of agentsAdded) openclaw(["agents", "delete", agent, "--force"]);
-    for (const key of CONFIG_KEYS) {
-      if (!prior.has(key)) continue;
-      const value = prior.get(key);
-      if (value === undefined) openclaw(["config", "unset", key]);
-      else openclaw(["config", "set", key, value, "--strict-json"]);
+    try {
+      watcher?.close();
+      await gateway?.stop();
+      for (const agent of agentsAdded) openclaw(["agents", "delete", agent, "--force"]);
+      for (const key of CONFIG_KEYS) {
+        if (!prior.has(key)) continue;
+        const value = prior.get(key);
+        if (value === undefined) openclaw(["config", "unset", key]);
+        else openclaw(["config", "set", key, value, "--strict-json"]);
+      }
+      await mock?.stop();
+      if (root) rmSync(root, { recursive: true, force: true });
+    } finally {
+      restoreAgentEntries?.();
     }
-    await mock?.stop();
-    if (root) rmSync(root, { recursive: true, force: true });
   }, 240_000);
 
   /**
@@ -238,6 +248,14 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
       expect(chatsB.length, `agent B's home holds no new chat\n${b.raw}`).toBeGreaterThan(0);
       for (const id of chatsA) expect(chatsOf(AGENT_B).has(id), `chat ${id} of agent A is in agent B's home`).toBe(false);
       for (const id of chatsB) expect(chatsOf(AGENT_A).has(id), `chat ${id} of agent B is in agent A's home`).toBe(false);
+      // From OpenClaw 2026.12.1 on the host replays the API turn into A's new chat (issue #148): the host does it, not
+      // the model. The code word must be inside that replayed history, not only in the reply the store also keeps.
+      if (openclawReplaysSwitchHistory()) {
+        expect(
+          chatsA.some((id) => replayedHistories(join(homeOf(AGENT_A), "acp-sessions", id)).some((history) => history.includes(code))),
+          `none of A's new chats ${JSON.stringify(chatsA)} holds the host's replayed history with the code word`,
+        ).toBe(true);
+      }
     }
     // The AD-9 rules in each home whose turn ran: the file must exist and hold them.
     for (const [agent, turn] of [[AGENT_A, a], [AGENT_B, b]] as const) {
@@ -251,7 +269,8 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
     // Model-dependent steps: a miss makes the try a soft miss.
     if (a.status !== 0) complaints.push(`A's cursor-cli turn failed (status ${a.status})`);
     if (!a.reply.includes(code)) complaints.push(`A's reply lacks the code word: ${JSON.stringify(a.reply.slice(0, 300))}`);
-    for (const tool of ["mcp__openclaw__sessions_history", "mcp__openclaw__exec"]) {
+    // Before OpenClaw 2026.12.1 the host refuses the history across the switch, so the model must read it.
+    for (const tool of [...(openclawReplaysSwitchHistory() ? [] : ["mcp__openclaw__sessions_history"]), "mcp__openclaw__exec"]) {
       if (!a.tools.includes(tool)) complaints.push(`A's tool summary lacks ${tool}: ${JSON.stringify(a.tools)}`);
     }
     const markerText = existsSync(marker) ? readFileSync(marker, "utf8").trim() : "";

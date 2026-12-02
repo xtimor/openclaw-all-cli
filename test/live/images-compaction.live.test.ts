@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
-import { ISOLATED_CONFIG_PATH, ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, hostRunScratch, openclaw, startGateway, startMockApi, type MockApi, type TestGateway } from "./harness.ts";
+import { ISOLATED_CONFIG_PATH, ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, hostRunScratch, keepAgentEntries, openclaw, startGateway, startMockApi, type MockApi, type TestGateway } from "./harness.ts";
 import { randomWord, wordPng } from "./png-word.ts";
 
 const PORT = 18_941;
@@ -29,9 +29,11 @@ describeLive("images and compaction (P13, P14)", () => {
   let priorPrimary: string | undefined;
   let compactionKeys: string[] | undefined;
   let mockConfigured = false;
+  let restoreAgentEntries: (() => void) | undefined;
 
   beforeAll(() => {
     mkdirSync(workspace, { recursive: true });
+    restoreAgentEntries = keepAgentEntries();
     expect(openclaw(["agents", "add", agent, "--non-interactive", "--workspace", workspace, "--model", "cursor-cli/auto"]).status).toBe(0);
     // `agents add` seeds the bootstrap files: drop the first-run ritual.
     rmSync(join(workspace, "BOOTSTRAP.md"), { force: true });
@@ -41,19 +43,23 @@ describeLive("images and compaction (P13, P14)", () => {
   }, 120_000);
 
   afterAll(async () => {
-    await gateway?.stop();
-    openclaw(["config", "unset", CONFIG_COMMAND]);
-    if (mockConfigured) {
-      openclaw(["config", "unset", "models.providers.mockapi"]);
-      // `config get` reports defaults, so read what the file itself holds: leave no empty `compaction` object behind.
-      openclaw(["config", "unset", "agents.defaults.compaction.model"]);
-      if (compactionKeys === undefined && authoredCompactionKeys()?.length === 0) openclaw(["config", "unset", "agents.defaults.compaction"]);
-      if (priorPrimary) openclaw(["config", "set", "agents.defaults.model.primary", priorPrimary]);
-      else openclaw(["config", "unset", "agents.defaults.model.primary"]);
+    try {
+      await gateway?.stop();
+      openclaw(["config", "unset", CONFIG_COMMAND]);
+      if (mockConfigured) {
+        openclaw(["config", "unset", "models.providers.mockapi"]);
+        // `config get` reports defaults, so read what the file itself holds: leave no empty `compaction` object behind.
+        openclaw(["config", "unset", "agents.defaults.compaction.model"]);
+        if (compactionKeys === undefined && authoredCompactionKeys()?.length === 0) openclaw(["config", "unset", "agents.defaults.compaction"]);
+        if (priorPrimary) openclaw(["config", "set", "agents.defaults.model.primary", priorPrimary]);
+        else openclaw(["config", "unset", "agents.defaults.model.primary"]);
+      }
+      openclaw(["agents", "delete", agent, "--force"]);
+      await mock?.stop();
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      restoreAgentEntries?.();
     }
-    openclaw(["agents", "delete", agent, "--force"]);
-    await mock?.stop();
-    rmSync(root, { recursive: true, force: true });
   }, 180_000);
 
   /** The keys the config file holds under `agents.defaults.compaction`, or undefined when it holds none. */

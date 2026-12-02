@@ -37,6 +37,13 @@ export type McpProxy = {
   setTarget(target: McpTarget): void;
   /** Rejects every call until the next `setTarget`. Calls still running end. */
   clearTarget(): void;
+  /**
+   * Whether the turn's tools include the host's `process` tool, which polls a command `exec` moved to the background.
+   * The tool error of a call the deadline stopped advises the background only then: with `process` denied the model
+   * cannot follow that advice, and it ran the command again and again until the turn timed out (issue #150). Unset:
+   * not offered.
+   */
+  setBackgroundTool(offered: boolean): void;
   /** Stops the server, ends running calls, and frees the port. Safe to call twice. */
   close(): Promise<void>;
 };
@@ -122,13 +129,15 @@ function carriesData(chunk: Buffer): boolean {
     .some((line) => line.trim() !== "" && !line.startsWith(":"));
 }
 
-/** The text the model reads when a call hit the deadline. */
-function deadlineMessage(ms: number): string {
-  return (
-    `This tool call ran longer than ${Math.round(ms / 1000)} seconds, the longest the CLI waits for one call, so it was stopped and ` +
-    "the work it started was cancelled. Do not run it again the same way: start a long command in the background " +
-    "(exec with background or yieldMs) and poll it with the process tool."
-  );
+/**
+ * The text the model reads when a call hit the deadline. It points to the background only when the turn offers the
+ * `process` tool that polls it; otherwise no tool can run the call longer, so it says not to run it again.
+ */
+function deadlineMessage(ms: number, backgroundTool: boolean): string {
+  const stopped = `This tool call ran longer than ${Math.round(ms / 1000)} seconds, the longest the CLI waits for one call, so it was stopped and the work it started was cancelled.`;
+  return backgroundTool
+    ? `${stopped} Do not run it again the same way: start a long command in the background (exec with background or yieldMs) and poll it with the process tool.`
+    : `${stopped} No tool in this chat can run it in the background, so do not run it again: tell the user it was stopped because it ran too long.`;
 }
 
 /**
@@ -146,7 +155,12 @@ function batchDeadlineMessage(ms: number): string {
  * its status is unknown (one timer covers the batch, so it may have finished), any other request a
  * JSON-RPC error.
  */
-function expiredPayload(parsedBody: { batch: boolean; requests: RequestInfo[] }, id: string | number | null, ms: number): string | undefined {
+function expiredPayload(
+  parsedBody: { batch: boolean; requests: RequestInfo[] },
+  id: string | number | null,
+  ms: number,
+  backgroundTool: boolean,
+): string | undefined {
   const toolError = (requestId: string | number | null, text: string) => ({
     jsonrpc: "2.0",
     id: requestId,
@@ -161,7 +175,7 @@ function expiredPayload(parsedBody: { batch: boolean; requests: RequestInfo[] },
             ? toolError(request.id, batchDeadlineMessage(ms))
             : { jsonrpc: "2.0", id: request.id, error: { code: -32000, message: "The batch was cut off because one of its tool calls ran too long." } },
         )
-      : toolError(id, deadlineMessage(ms)),
+      : toolError(id, deadlineMessage(ms, backgroundTool)),
   );
 }
 
@@ -211,6 +225,7 @@ export async function startMcpProxy(options: StartMcpProxyOptions = {}): Promise
   const callDeadlineMs = options.callDeadlineMs;
   const token = randomBytes(32).toString("hex");
   let target: McpTarget | undefined;
+  let backgroundTool = false;
   let closed = false;
   /** Calls running against a target; they end when the target changes or the proxy closes. */
   const running = new Set<AbortController>();
@@ -257,7 +272,7 @@ export async function startMcpProxy(options: StartMcpProxyOptions = {}): Promise
       : undefined;
     function answerExpired() {
       if (res.writableEnded || res.destroyed) return;
-      const payload = expiredPayload(parsedBody, id, callDeadlineMs ?? 0);
+      const payload = expiredPayload(parsedBody, id, callDeadlineMs ?? 0, backgroundTool);
       if (payload === undefined) {
         if (!res.headersSent) res.writeHead(202);
         return void res.end();
@@ -329,6 +344,9 @@ export async function startMcpProxy(options: StartMcpProxyOptions = {}): Promise
     clearTarget() {
       target = undefined;
       endRunning();
+    },
+    setBackgroundTool(offered) {
+      backgroundTool = offered;
     },
     close() {
       closed = true;
