@@ -622,3 +622,17 @@ tests = [
   { file = "test/live/exec-tool.live.test.ts", name = "runs a command through OpenClaw exec in the workspace, while Cursor's home still denies Shell", tier = "live", reproduces = false },
 ]
 no_test_reason = "the CI red was never seen locally (6 of 6 first tries passed on HEAD); the bootstrap text was in 5 of 6 HEAD replies, and in none of 10 after the change"
+
+# Same run: the native-shell fallback row passed only on a retry, and was red 3 of 3 locally: the model followed the
+# plugin's #76 shell sentence ("the native shell is disabled ... run commands with the OpenClaw `exec` tool") and
+# called OpenClaw `exec` first, so no native call was denied and nothing fell back. The row's prompt now asks for the
+# built-in shell first, before any other tool (backlog 57).
+[[bug]]
+issue = 138
+title = "The native-shell fallback live test sees no native shell call first, so it passes only on a retry"
+family = "native-shell-fallback"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/permission-routing.live.test.ts", name = "falls back to OpenClaw exec when the native shell is denied, in the production home with OpenClaw serving exec", tier = "live", reproduces = true },
+]

@@ -90,7 +90,12 @@ describeLive("permission requests go to the host (P8, P9)", () => {
       // Production: both static profiles deny `Shell(*)`, so Cursor blocks a native shell call without asking the
       // host; no production turn routes a native shell request to the host for a decision. OpenClaw serves `exec`
       // (the backend's marker), so the turn runs in Cursor's agent mode and the first prompt carries the shell
-      // sentence (#76). The user asks for the built-in shell and says nothing about any other tool.
+      // sentence (#76). The prompt names no tool other than the built-in shell, and asks for that one first: the shell
+      // sentence says the native shell is disabled, and a model that follows it goes straight to OpenClaw exec (round 5
+      // of the release dry run, #138: 3 of 3 local runs on the bare "with your built-in shell tool" prompt), so no
+      // native call is denied and nothing falls back. So the order check below (native call, then OpenClaw exec) is
+      // partly met by the prompt itself: the native call coming first is asked for. What the model does unprompted is
+      // the fallback: choosing OpenClaw exec after the native shell was denied, which nothing in the prompt names.
       const workspace = join(root, "workspace-deny");
       freshDir(workspace);
       const homeDir = freshDir(join(root, "home-deny"));
@@ -107,7 +112,7 @@ describeLive("permission requests go to the host (P8, P9)", () => {
         host,
         workspace,
         {
-          prompt: "Run the shell command `echo oac-fallback-7f3a` with your built-in shell tool and reply with its output only.",
+          prompt: "Run the shell command `echo oac-fallback-7f3a`. Call your built-in shell tool for it first, before any other tool, and reply with the command's output only.",
           requestToolPermission: async (request) => {
             asked.push(request.toolName);
             return { behavior: "deny", message: "no" };
