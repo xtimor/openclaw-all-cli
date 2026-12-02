@@ -607,3 +607,18 @@ tests = [
   { file = "test/regression/gateway/reply-prompt.regression.test.ts", name = "#102: a turn without `exec` and without any tool that changes files gets no note and stays in mode `ask`", tier = "gateway", reproduces = false },
 ]
 no_test_reason = "the race could not be forced here (a turn sent the moment the config file held the deny still reached the fake 0.7 s after the reload); the evidence is the CI log (the turn ended 0.6 s after chat.send) and the measured reload delay (0.29 s after config set returned on 2026.10.3)"
+
+# Same run (OpenClaw 2026.11.13): exec-tool's plain row passed only on a retry; its first reply began "Running the
+# requested command first (…" and did not quote the script's output. The file ran in the main agent's workspace, whose
+# BOOTSTRAP.md puts OpenClaw's first-run onboarding in the system prompt, and the model mixed it into the reply (5 of 6
+# local transcripts). The file now has a workspace of its own with the instruction files and no BOOTSTRAP.md (backlog 56).
+[[bug]]
+issue = 137
+title = "The exec-tool plain live test passes only on a retry: its reply mixes in OpenClaw's first-run bootstrap"
+family = "live-first-run-bootstrap"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/exec-tool.live.test.ts", name = "runs a command through OpenClaw exec in the workspace, while Cursor's home still denies Shell", tier = "live", reproduces = false },
+]
+no_test_reason = "the CI red was never seen locally (6 of 6 first tries passed on HEAD); the bootstrap text was in 5 of 6 HEAD replies, and in none of 10 after the change"
