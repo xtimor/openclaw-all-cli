@@ -26,6 +26,7 @@ import {
 import {
   GROUP_LABEL,
   METHOD_LABEL,
+  chooseProvider,
   closeDialog,
   launchBrowser,
   modalText,
@@ -179,18 +180,20 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
   );
 
   // #36: the provider read "Cursor-CLI", the name of another plugin; it reads "OAC / Cursor-CLI" (manifest `groupLabel`).
-  // The provider card's own title is the host's rendering of the ID ("Cursor Cli"), not a label the plugin gives.
+  // Before 2026.12 the provider card's own title is the host's rendering of the ID ("Cursor Cli"), not a label the plugin
+  // gives. The list checked is the provider list of Connect provider: the dialog before 2026.12, the Models page's "Add a
+  // provider" list from 2026.12 (`listsProvidersOnPage` in browser.ts).
   it(
     "#36: the Connect provider dialog names the provider OAC / Cursor-CLI, never a bare Cursor CLI",
     async () => {
       await ui("36-name", async (ui) => {
         const listed = await openConnectDialog(ui);
-        const evidence = await ui.evidence(undefined, `Connect provider dialog:\n${listed}`);
+        const evidence = await ui.evidence(undefined, `Connect provider list:\n${listed}`);
         const lines = listed.split("\n").map((line) => line.trim());
-        expect(lines.filter((line) => /^cursor[ -]?cli$/i.test(line)), `the Connect provider dialog lists the provider under a bare name\n${evidence}`).toEqual([]);
-        expect(lines, `the Connect provider dialog does not list ${GROUP_LABEL}\n${evidence}`).toContain(GROUP_LABEL);
+        expect(lines.filter((line) => /^cursor[ -]?cli$/i.test(line)), `the Connect provider list names the provider under a bare name\n${evidence}`).toEqual([]);
+        expect(lines, `the Connect provider list does not list ${GROUP_LABEL}\n${evidence}`).toContain(GROUP_LABEL);
         // Choosing it opens the plugin's own method.
-        await ui.page.getByText(GROUP_LABEL, { exact: true }).first().click();
+        await chooseProvider(ui);
         const methods = await pollUntil(() => modalText(ui), (text) => text.includes(METHOD_LABEL), 30_000);
         expect(methods, await ui.evidence(undefined, `dialog after choosing ${GROUP_LABEL}:\n${methods}`)).toContain(METHOD_LABEL);
         await closeDialog(ui);

@@ -726,3 +726,47 @@ fixed = false
 tests = [
   { file = "test/live/exec-tool.live.test.ts", name = "runs a command through OpenClaw exec in the workspace, while Cursor's home still denies Shell", tier = "live", reproduces = true },
 ]
+
+# Release dry run round 6 (run 46855260646, OpenClaw 2026.12.1, the new latest): four Control UI scenarios waited 30 s for
+# the Models page's "Connect provider" / "Add account" button and failed. 2026.12.1 dropped that page-level button and lists
+# the providers on the page ("Add a provider", one "Connect: <provider label>" button each, the rest behind "Show all");
+# the plugin's key flow works there unchanged. The scenarios reach the provider list that way from 2026.12 (backlog 58).
+[[bug]]
+issue = 140
+title = "On OpenClaw 2026.12.1 the Remove key UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/key-actions.regression.test.ts", name = "Remove key: the card's Remove key empties its key line and the auth store", tier = "ui", reproduces = true },
+]
+
+[[bug]]
+issue = 141
+title = "On OpenClaw 2026.12.1 the #36 UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#36: the Connect provider dialog names the provider OAC / Cursor-CLI, never a bare Cursor CLI", tier = "ui", reproduces = true },
+]
+
+[[bug]]
+issue = 142
+title = "On OpenClaw 2026.12.1 the #39 UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#39: a key saved through Connect provider in the browser shows on the provider card with Remove key, not Not configured", tier = "ui", reproduces = true },
+]
+
+[[bug]]
+issue = 143
+title = "On OpenClaw 2026.12.1 the #98 UI scenario finds no Connect provider button"
+family = "ui-provider-list"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#98: a key cursor-agent refuses is reported invalid in Connect provider and not saved, and the card does not show the provider as signed in", tier = "ui", reproduces = true },
+]
