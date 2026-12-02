@@ -57,9 +57,20 @@ let readVersion: [number, number, number] | undefined;
 export function openclawVersion(): [number, number, number] {
   if (readVersion) return readVersion;
   const text = process.env.OPENCLAW_VERSION?.trim() || openclaw(["--version"], { timeoutMs: 60_000 }).stdout;
-  const match = /\b(\d{4})\.(\d{1,2})\.(\d{1,3})\b/.exec(text);
+  const match = /\b(\d{4})\.(\d{1,2})\.(\d{1,3})\b(-[0-9A-Za-z.]+)?/.exec(text);
   if (!match) throw new Error(`Cannot tell the OpenClaw version from '${text.slice(0, 200)}' (OPENCLAW_VERSION is '${process.env.OPENCLAW_VERSION ?? ""}').`);
+  readVersionText = match[0];
   return (readVersion = [Number(match[1]), Number(match[2]), Number(match[3])]);
+}
+
+let readVersionText: string | undefined;
+/**
+ * The OpenClaw version as the plugin reads it from the host (`2026.12.1`, `2026.12.1-beta.2`), prerelease tag
+ * included. For checks that follow the plugin's own version rules.
+ */
+export function openclawVersionText(): string {
+  openclawVersion();
+  return readVersionText!;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { isPluginSupplied, readStoredKey, resolveCliKey, type ReadStoredKey } from "./auth-store.ts";
 import { capsOf, type BackendConfig } from "./config.ts";
 import { parseJsonlEvent } from "./events.ts";
-import { HOST_SHELL_ARG, createExecute, errorRecord, type ExecuteOptions } from "./execute.ts";
+import { CONTINUITY_NOTE, CONTINUITY_NOTE_WITH_REPLAY, HOST_SHELL_ARG, createExecute, errorRecord, type ExecuteOptions } from "./execute.ts";
 import { prepareAgentHome } from "./home.ts";
 import { dropKeyCache, keyCacheEnvFor } from "./key-cache.ts";
 import { deriveFlags } from "./manifest.ts";
@@ -27,14 +27,37 @@ export function backendIdFor(adapter: CliAdapter): string {
  */
 export const OWN_MODEL_PROVIDER_FROM = "2026.11.5";
 
+/**
+ * The first OpenClaw version that replays its transcript into a fresh CLI chat when the session has no known CLI
+ * account, also across a switch from an API model (`admitCliHistoryAccount`; 2026.11.x refused it as `auth-unknown`).
+ * From it on the continuity note must not say the earlier turns are missing (issues #144, #146). Unlike
+ * OWN_MODEL_PROVIDER_FROM, a prerelease of this version does not count: nothing shows that a 2026.12.1 prerelease
+ * replays history, so `2026.12.1-beta.N` keeps the older note and `2026.12.2-beta.N` gets the new one.
+ */
+export const REPLAYS_HISTORY_FROM = "2026.12.1";
+
+/**
+ * Whether `hostVersion` is `floor` or later; false when the version is unknown. A prerelease of `floor` itself
+ * (`floor` followed by `-` and a tag) counts as `floor`, unless `releaseOnly` is set; a prerelease of a later version
+ * always counts.
+ */
+function hostAtLeast(hostVersion: string | undefined, floor: string, releaseOnly = false): boolean {
+  const parse = (text: string) => /^(\d+)\.(\d+)\.(\d+)(-[^\s+]+)?/.exec(text.trim());
+  const found = hostVersion ? parse(hostVersion) : null;
+  const least = parse(floor)!;
+  if (!found) return false;
+  for (let i = 1; i <= 3; i += 1) if (Number(found[i]) !== Number(least[i])) return Number(found[i]) > Number(least[i]);
+  return !(releaseOnly && found[4] !== undefined);
+}
+
 /** Whether a backend may name its own id as its model provider on this OpenClaw version; false when the version is unknown. */
 export function namesOwnModelProvider(hostVersion: string | undefined): boolean {
-  const parse = (text: string) => /^(\d+)\.(\d+)\.(\d+)/.exec(text.trim())?.slice(1).map(Number);
-  const found = hostVersion ? parse(hostVersion) : undefined;
-  const floor = parse(OWN_MODEL_PROVIDER_FROM)!;
-  if (!found) return false;
-  for (let i = 0; i < 3; i += 1) if (found[i] !== floor[i]) return found[i]! > floor[i]!;
-  return true;
+  return hostAtLeast(hostVersion, OWN_MODEL_PROVIDER_FROM);
+}
+
+/** The continuity note for this OpenClaw version: the older note when the version is unknown or a 2026.12.1 prerelease. */
+export function continuityNoteFor(hostVersion: string | undefined): string {
+  return hostAtLeast(hostVersion, REPLAYS_HISTORY_FROM, true) ? CONTINUITY_NOTE_WITH_REPLAY : CONTINUITY_NOTE;
 }
 
 /** Marker OpenClaw stores in place of a key when the CLI's own login counts as auth. */
@@ -60,7 +83,7 @@ export type BuildBackendOptions = {
    * installed for a key that is gone (plan 27). Absent: nothing is swept.
    */
   sweep?: (trigger?: SweepTrigger) => Promise<SweepOutcome>;
-  /** The OpenClaw version the backend registers with (`api.runtime.version`). Decides `modelProvider`. */
+  /** The OpenClaw version the backend registers with (`api.runtime.version`). Decides `modelProvider` and the continuity note. */
   hostVersion?: string;
 };
 
@@ -251,6 +274,7 @@ function prepareExecutionFor(
           approvals: flags.approvals,
           usage: flags.usage,
           continuity: flags.history && flags.mcp,
+          continuityNote: continuityNoteFor(options.hostVersion),
           systemPrompt: flags.systemPrompt,
           images: flags.images,
           ...(ctx.authProfileId ? { authProfileId: ctx.authProfileId } : {}),

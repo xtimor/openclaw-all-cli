@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { continuityNoteFor } from "../../../src/core/backend.ts";
 import { REPLAYS_SWITCH_HISTORY_FROM, openclaw, openclawAsync, startMockApi, versionAtLeast, type MockApi } from "../../live/harness.ts";
 import {
   CURSOR_COMMAND_KEY,
@@ -14,6 +15,7 @@ import {
   gatewayLog,
   listingPids,
   openclawVersion,
+  openclawVersionText,
   promptText,
   readFakeLog,
   shortId,
@@ -101,6 +103,9 @@ describeRegression("Gateway scenarios: the history a cursor-cli turn gets after 
    * turn; before it, the host refuses that history (`auth-unknown`) and the chat gets the prompt without it.
    */
   function expectHistory(seen: Awaited<ReturnType<typeof switchTurn>>) {
+    // The plugin's continuity note follows the host version too: from the 2026.12.1 release on it does not say the
+    // earlier turns are missing (backlog 69; the plugin reads the version from the host it registers with).
+    expect(seen.prompt, seen.evidence).toContain(continuityNoteFor(openclawVersionText()));
     if (replays()) {
       expect(seen.prompt, seen.evidence).toContain(HISTORY_OPENER);
       expect(seen.prompt, seen.evidence).toContain(seen.fact);

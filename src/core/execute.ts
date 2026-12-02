@@ -29,7 +29,7 @@ import { ToolLedger } from "./tool-ledger.ts";
 import { CliError, sessionNotFound, type CliAdapter, type NormalizedEvent } from "./ports.ts";
 import type { CliBackendExecute, ExecuteContext, LiveSessionCapability } from "./sdk-types.ts";
 
-export { CONTINUITY_NOTE, HOST_SHELL_ARG } from "./turn-prompt.ts";
+export { CONTINUITY_NOTE, CONTINUITY_NOTE_WITH_REPLAY, HOST_SHELL_ARG } from "./turn-prompt.ts";
 
 /** AD-14: live processes close after 15 idle minutes. */
 const DEFAULT_IDLE_MS = 15 * 60_000;
@@ -85,6 +85,8 @@ export type ExecuteOptions = {
    * note that points the model to OpenClaw's `sessions_history`. Default false.
    */
   continuity?: boolean;
+  /** The continuity note's text, by what the host does with history (`continuityNoteFor`). Default: CONTINUITY_NOTE. */
+  continuityNote?: string;
   /**
    * Parity row P12: the host's system prompt (`ctx.systemPrompt`) goes in a marked block at the
    * start of a chat's first prompt, and again whenever it changes (AD-15). Default false.
@@ -148,6 +150,7 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
   // The proxy stops a tool call a little before the CLI's own MCP client gives up on it.
   const callDeadlineMs = options.callDeadlineMs ?? (adapter.mcpCallTimeoutMs ? Math.max(1_000, adapter.mcpCallTimeoutMs - MCP_DEADLINE_MARGIN_MS) : undefined);
   const continuity = options.continuity ?? false;
+  const continuityNote = options.continuityNote ?? CONTINUITY_NOTE;
   const deliversSystemPrompt = options.systemPrompt ?? false;
   const deliversImages = options.images ?? false;
   // AD-15: what each chat of this home last received (hashes only), kept in the home so a restart or a `--local` run does not resend.
@@ -485,7 +488,7 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     }
     // The ask-mode sentence promises usable OpenClaw tools: not in a turn whose proxy has no target.
     const askNote = turnTarget.ok ? active.askToolsNote : undefined;
-    const note = [active.freshChat ? CONTINUITY_NOTE : undefined, active.shellNote, askNote].filter(Boolean).join("\n\n") || undefined;
+    const note = [active.freshChat ? continuityNote : undefined, active.shellNote, askNote].filter(Boolean).join("\n\n") || undefined;
     // Last in the prompt, after the host's appended context (bug 40).
     const tail = active.structuredNote;
     active.freshChat = false;

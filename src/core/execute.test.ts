@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { CONTINUITY_NOTE, HOST_SHELL_ARG, createExecute } from "./execute.ts";
+import { CONTINUITY_NOTE, CONTINUITY_NOTE_WITH_REPLAY, HOST_SHELL_ARG, createExecute } from "./execute.ts";
 import { inspectProcess } from "./pid-locks.ts";
 import { ProcessPool } from "./pool.ts";
 import type { McpProxy } from "./mcp-proxy.ts";
@@ -632,11 +632,14 @@ describe("createExecute continuity note (P15)", () => {
     expect(sessions[0]?.prompts).toEqual([withNote("before\n\nhi"), "again"]);
   });
 
-  it("names OpenClaw and its tool, and no CLI", () => {
-    expect(CONTINUITY_NOTE).toContain("sessions_history");
-    expect(CONTINUITY_NOTE).toContain("OpenClaw");
-    expect(CONTINUITY_NOTE).toContain("if that tool is available");
-    expect(CONTINUITY_NOTE).not.toMatch(/cursor|acme/i);
+  it.each([
+    ["CONTINUITY_NOTE", CONTINUITY_NOTE],
+    ["CONTINUITY_NOTE_WITH_REPLAY", CONTINUITY_NOTE_WITH_REPLAY],
+  ])("%s names OpenClaw and its tool, and no CLI", (_name, note) => {
+    expect(note).toContain("sessions_history");
+    expect(note).toContain("OpenClaw");
+    expect(note).toContain("if that tool is available");
+    expect(note).not.toMatch(/cursor|acme/i);
   });
 
   it("adds the note on top of the host's history prompt", async () => {

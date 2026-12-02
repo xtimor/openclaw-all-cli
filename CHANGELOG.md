@@ -6,6 +6,7 @@ What changed for people who use the plugin, newest first. Format: [Keep a Change
 
 ### Changed
 
+- On OpenClaw 2026.12.1 and later, the first prompt of a fresh `cursor-cli` chat no longer tells the model that turns other models answered before the chat started are missing: OpenClaw now adds them as its history. The note still says that turns other models answer between Cursor's turns are not in the chat, and still points to `sessions_history`. OpenClaw 2026.10, 2026.11 and the 2026.12.1 prereleases get the note as before (follow-up to [#144](https://github.com/xtimor/openclaw-all-cli/issues/144) and [#146](https://github.com/xtimor/openclaw-all-cli/issues/146)).
 - The docs now describe what OpenClaw 2026.12.1 does with a chat's history: when you switch a chat from an API model to `cursor-cli`, OpenClaw gives Cursor the earlier turns itself, with or without a Cursor API-key profile, and a chat Cursor lost is answered in a fresh chat from that history instead of failing until `/reset`. Nothing changes in the plugin ([#144](https://github.com/xtimor/openclaw-all-cli/issues/144), [#145](https://github.com/xtimor/openclaw-all-cli/issues/145), [#146](https://github.com/xtimor/openclaw-all-cli/issues/146), [#147](https://github.com/xtimor/openclaw-all-cli/issues/147), [#148](https://github.com/xtimor/openclaw-all-cli/issues/148)).
 
 ### Fixed

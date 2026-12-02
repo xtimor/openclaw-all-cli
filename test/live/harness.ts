@@ -230,14 +230,25 @@ export function recordMeasurement(name: string, value: number): void {
 }
 
 let isolatedVersion: [number, number, number] | undefined;
+let isolatedVersionText: string | undefined;
 /** The isolated OpenClaw's version as `[year, month, patch]`: `OPENCLAW_VERSION` (the regression tiers export it), else `openclaw --version`. */
 export function openclawVersion(): [number, number, number] {
   if (!isolatedVersion) {
     const text = process.env.OPENCLAW_VERSION || openclaw(["--version"], { timeoutMs: 60_000 }).stdout;
-    const match = /(\d{4})\.(\d+)\.(\d+)/.exec(text);
+    const match = /(\d{4})\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?/.exec(text);
     isolatedVersion = match ? [Number(match[1]), Number(match[2]), Number(match[3])] : [0, 0, 0];
+    isolatedVersionText = match?.[0];
   }
   return isolatedVersion;
+}
+
+/**
+ * The isolated OpenClaw's version as the plugin reads it from the host (`2026.12.1`, `2026.12.1-beta.2`), prerelease
+ * tag included; undefined when it cannot be told. For checks that follow the plugin's own version rules.
+ */
+export function openclawVersionText(): string | undefined {
+  openclawVersion();
+  return isolatedVersionText;
 }
 
 /** Whether the isolated OpenClaw is 2026.11 or later. */
