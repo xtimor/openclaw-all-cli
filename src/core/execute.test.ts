@@ -839,6 +839,40 @@ describe("createExecute MCP proxy (AD-12)", () => {
       }
     });
 
+    it("sets the call deadline's background advice from each turn's tool list, also on a warm process whose list gains or loses process (issue #150)", async () => {
+      let names = ["exec", "process"];
+      const server = createServer((req, res) => {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: names.map((name) => ({ name })) } }));
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+      try {
+        const { adapter, opens } = makeAdapter();
+        const { live } = makeLive();
+        const execute = createExecute(adapter, { home: HOME });
+        const args = ["serve", HOST_SHELL_ARG];
+        const before = proxies.started.length;
+        await run(execute, makeCtx({ args, liveSession: live, env: settingsFor(url, "t", "c") }));
+        const proxy = proxies.started[before]!;
+        const advice = vi.spyOn(proxy, "setBackgroundTool");
+        const warmTurn = () => run(execute, makeCtx({ args, liveSession: live, useResume: true, sessionId: "native-1", env: settingsFor(url, "t", "c") }));
+        names = ["exec"];
+        await warmTurn();
+        expect(advice.mock.calls.at(-1), "a warm turn without process").toEqual([false]);
+        names = ["exec", "process"];
+        await warmTurn();
+        expect(advice.mock.calls.at(-1), "a warm turn with process again").toEqual([true]);
+        expect(opens, "every turn ran on the first process").toHaveLength(1);
+        expect(proxies.started.length - before, "one proxy for the process").toBe(1);
+      } finally {
+        await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+      }
+    });
+
     it("tells the adapter there is no host shell without the marker, even if exec is listed", async () => {
       expect(await openedWith(["exec"], ["serve"])).toMatchObject({ args: ["serve"], hostShell: false });
     });

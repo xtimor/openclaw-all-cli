@@ -693,3 +693,20 @@ fixed = false
 tests = [
   { file = "test/live/success-signal.live.test.ts", name = "answers from an earlier API turn, runs OpenClaw's exec, streams, reports usage, runs beside a second agent, and writes nothing into a workspace", tier = "live", reproduces = true },
 ]
+
+# Same run: the call-limit row passed only on its third try; the first ended with an empty reply. The plugin's tool
+# error for a call stopped at 55 s always advised the background and the process tool, which the row denies, so the
+# model ran the command again and looked for a tool it did not have until the 240 s turn timeout. The error now
+# advises the background only when the turn's tool list has `process` (backlog 67).
+[[bug]]
+issue = 150
+title = "A stopped exec call tells the model to poll with the process tool even when the turn has none"
+family = "call-deadline-advice"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/exec-tool.live.test.ts", name = "stops a foreground command that runs past Cursor's 60 s call limit, instead of leaving it running", tier = "live", reproduces = true },
+  { file = "test/exec-tool.test.ts", name = "tells the model not to run a stopped exec call again, and names no process tool, when the turn offers exec without process (issue #150)", tier = "unit", reproduces = false },
+  { file = "src/core/mcp-proxy.test.ts", name = "advises the background only when the turn offers the process tool, else says not to run the call again (issue #150)", tier = "unit", reproduces = false },
+  { file = "src/core/execute.test.ts", name = "sets the call deadline's background advice from each turn's tool list, also on a warm process whose list gains or loses process (issue #150)", tier = "unit", reproduces = false },
+]

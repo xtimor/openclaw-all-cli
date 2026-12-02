@@ -309,7 +309,10 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
       // The list is read for every turn that has a target: `structured_output` needs no marker.
       const listed = turnTarget.ok ? await listToolNames(turnTarget.target, ctx.abortSignal) : undefined;
       const hostShell = marked && listed?.includes(HOST_SHELL_TOOL) === true;
-      if (hostShell) fresh.shellNote = shellNote(listed?.includes(HOST_PROCESS_TOOL) === true);
+      const backgroundTool = hostShell && listed?.includes(HOST_PROCESS_TOOL) === true;
+      // The call deadline's tool error advises the background only when `process` can poll it (issue #150).
+      fresh.proxy?.setBackgroundTool(backgroundTool);
+      if (hostShell) fresh.shellNote = shellNote(backgroundTool);
       else {
         fresh.withoutHostShell = true;
         if (listed) {
@@ -466,9 +469,13 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     // the acting mode). A list unreadable at open never gets here: that process is not reused.
     const wantsStructured = !active.structuredNote && !active.structuredSent;
     const wantsAskTools = active.withoutHostShell === true && active.askToolsNote === undefined;
-    if (!opened && (wantsStructured || wantsAskTools) && turnTarget.ok) {
+    // A warm process that the host serves `exec` reads the list on every turn too: the call deadline's tool error
+    // advises the background only while this turn's list offers `process` (issue #150).
+    const wantsBackground = active.proxy !== undefined && active.withoutHostShell !== true;
+    if (!opened && (wantsStructured || wantsAskTools || wantsBackground) && turnTarget.ok) {
       const target = active.target ?? turnTarget.target;
       const listed = await listToolNames(target, ctx.abortSignal);
+      if (wantsBackground) active.proxy!.setBackgroundTool(listed?.includes(HOST_PROCESS_TOOL) === true);
       if (wantsStructured && listed?.includes(HOST_STRUCTURED_TOOL)) active.structuredNote = structuredOutputNote();
       if (wantsAskTools && listed) {
         active.askToolsNote = askToolsNote(listed);

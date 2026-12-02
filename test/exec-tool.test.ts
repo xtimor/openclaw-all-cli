@@ -28,8 +28,8 @@ describe("exec through the MCP proxy", () => {
   });
 
   let counter = 0;
-  async function startHost() {
-    const host = await startStubMcpHost({ execTool: true });
+  async function startHost(options: { processTool?: boolean } = {}) {
+    const host = await startStubMcpHost({ execTool: true, ...options });
     hosts.push(host);
     return host;
   }
@@ -130,12 +130,27 @@ describe("exec through the MCP proxy", () => {
     expect(host.closed()).toBe(0);
   });
 
+  /** The execution args of a run in which the host serves exec and process (the backend's own marker). */
+  const hostShellArgs = () =>
+    buildCliBackend(cursorAdapter, { settings: {} }).resolveExecutionArgs!({ baseArgs: ["acp"], hostOwnedTools: ["exec", "process"], executionMode: "agent" } as never)!;
+
   it("stops an exec call that outlives the deadline, tells the model, and lets it carry on", async () => {
-    const host = await startHost();
-    const { text } = await turn(host, execCall({ command: "sleep 600", hang: true, keepaliveMs: 50 }), { callDeadlineMs: 400 });
-    // The fake agent prints the tool error it received.
-    expect(text).toMatch(/^tool-error:.*stopped.*background/);
+    const host = await startHost({ processTool: true });
+    const { text } = await turn(host, execCall({ command: "sleep 600", hang: true, keepaliveMs: 50 }), { callDeadlineMs: 400, args: hostShellArgs() });
+    // The fake agent prints the tool error it received: the turn offers `process`, so it may run the command in the background.
+    expect(text).toMatch(/^tool-error:.*stopped.*background.*process tool/);
     // The host saw its request closed, which is what makes it kill the command.
+    await waitFor(() => host.closed() > 0, 5_000);
+    expect(host.closed()).toBe(1);
+    expect(host.toolCalls()).toHaveLength(1);
+  });
+
+  it("tells the model not to run a stopped exec call again, and names no process tool, when the turn offers exec without process (issue #150)", async () => {
+    // tools.deny ["process"]: the host still passes both in hostOwnedTools; only its tool list shows process is gone.
+    const host = await startHost();
+    const { text } = await turn(host, execCall({ command: "sleep 600", hang: true, keepaliveMs: 50 }), { callDeadlineMs: 400, args: hostShellArgs() });
+    expect(text).toMatch(/^tool-error:.*stopped.*do not run it again/);
+    expect(text).not.toMatch(/process tool|yieldMs|poll/);
     await waitFor(() => host.closed() > 0, 5_000);
     expect(host.closed()).toBe(1);
     expect(host.toolCalls()).toHaveLength(1);
