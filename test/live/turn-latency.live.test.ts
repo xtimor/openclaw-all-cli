@@ -13,6 +13,7 @@ import {
   describeLive,
   gatewayLogFile,
   hostMcpArgs,
+  keepAgentEntries,
   liveHostEnv,
   makeLiveSession,
   openclaw,
@@ -270,6 +271,7 @@ describeLive("a new agent on a Gateway whose model catalog has loaded (P4)", () 
       const priorPrimary = readConfig("agents.defaults.model.primary");
       let gateway: Awaited<ReturnType<typeof startGateway>> | undefined;
       let added = false;
+      const restoreAgentEntries = keepAgentEntries();
       try {
         expect(openclaw(["config", "set", "agents.defaults.model.primary", "cursor-cli/auto"]).status).toBe(0);
         const create = openclaw(["agents", "add", agent, "--non-interactive", "--workspace", workspace, "--model", "cursor-cli/auto"]);
@@ -302,11 +304,15 @@ describeLive("a new agent on a Gateway whose model catalog has loaded (P4)", () 
         }
         expect(await liveSessionStarts(log), "one `cli live session start` for the whole session").toBe(1);
       } finally {
-        await gateway?.stop();
-        if (added) openclaw(["agents", "delete", agent, "--force"]);
-        if (priorPrimary === undefined) openclaw(["config", "unset", "agents.defaults.model.primary"]);
-        else openclaw(["config", "set", "agents.defaults.model.primary", priorPrimary, "--strict-json"]);
-        rmSync(root, { recursive: true, force: true });
+        try {
+          await gateway?.stop();
+          if (added) openclaw(["agents", "delete", agent, "--force"]);
+          if (priorPrimary === undefined) openclaw(["config", "unset", "agents.defaults.model.primary"]);
+          else openclaw(["config", "set", "agents.defaults.model.primary", priorPrimary, "--strict-json"]);
+          rmSync(root, { recursive: true, force: true });
+        } finally {
+          restoreAgentEntries();
+        }
       }
     },
     LIVE_TIMEOUT_MS * 3,

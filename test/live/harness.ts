@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect, createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { afterAll, describe } from "vitest";
 import type { LiveSessionCapability, LiveSessionHandle } from "../../src/core/sdk-types.ts";
 import { MOCK_API_SCRIPT } from "../fixtures/paths.ts";
@@ -108,6 +109,60 @@ export function openclaw(
     ...(options.input === undefined ? {} : { input: options.input }),
   });
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/**
+ * The `agents` object as the isolated config file itself holds it. `config get agents.entries` is no help here: it
+ * reports the runtime default (`{"main": {}}`) when nothing is written. A missing file holds no agents; a file that
+ * cannot be read or parsed throws with its path, so a check never mistakes it for one without entries.
+ */
+export function authoredAgents(): { entries?: Record<string, unknown>; ownership?: unknown } {
+  let text: string;
+  try {
+    text = readFileSync(ISOLATED_CONFIG_PATH, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`Cannot read the isolated OpenClaw config ${ISOLATED_CONFIG_PATH}: ${(error as Error).message}`);
+  }
+  try {
+    return (JSON.parse(text) as { agents?: { entries?: Record<string, unknown>; ownership?: unknown } }).agents ?? {};
+  } catch (error) {
+    throw new Error(`Cannot parse the isolated OpenClaw config ${ISOLATED_CONFIG_PATH}: ${(error as Error).message}`);
+  }
+}
+
+/**
+ * Takes the config's `agents.entries` and `agents.ownership` as the file holds them and returns a function that puts
+ * them back. Call it before `openclaw agents add` and the returned function after `agents delete`. OpenClaw 2026.12.1's
+ * `agents add` also writes the main agent's entry, with the default workspace of that moment (and `agents.ownership:
+ * "explicit"`), and `agents delete` keeps the entry. That entry overrides `agents.defaults.workspace`, so a later file
+ * that sets its own workspace would run in the shared one (backlog 70).
+ *
+ * The restore throws when a `config set` or `unset` fails, or when the file does not hold the snapshot afterwards. Its
+ * order is the one OpenClaw 2026.12.1 accepts: it declines removing `agents.entries` while `agents.ownership` is set
+ * ("must contain at least one configured agent"), and `unset` of a key the file does not hold exits 1, so ownership
+ * is removed first, entries next, and ownership set last; a key already absent is not unset.
+ */
+export function keepAgentEntries(): () => void {
+  const snapshot = authoredAgents();
+  const before = { entries: snapshot.entries, ownership: snapshot.ownership };
+  const run = (args: string[]) => {
+    const result = openclaw(args);
+    if (result.status !== 0) {
+      throw new Error(`openclaw ${args.slice(0, 3).join(" ")} exited ${result.status} while restoring the agent entries: ${(result.stderr || result.stdout).slice(-400)}`);
+    }
+  };
+  const set = (key: string, value: unknown) => run(["config", "set", key, JSON.stringify(value), "--strict-json"]);
+  return () => {
+    if (before.ownership === undefined && authoredAgents().ownership !== undefined) run(["config", "unset", "agents.ownership"]);
+    if (before.entries !== undefined) set("agents.entries", before.entries);
+    else if (authoredAgents().entries !== undefined) run(["config", "unset", "agents.entries"]);
+    if (before.ownership !== undefined) set("agents.ownership", before.ownership);
+    const after = authoredAgents();
+    if (!isDeepStrictEqual({ entries: after.entries, ownership: after.ownership }, before)) {
+      throw new Error(`The agent entries were not restored: ${JSON.stringify({ entries: after.entries, ownership: after.ownership })}, expected ${JSON.stringify(before)}`);
+    }
+  };
 }
 
 /** Like `openclaw`, for calls that run at the same time as others or as the test. */

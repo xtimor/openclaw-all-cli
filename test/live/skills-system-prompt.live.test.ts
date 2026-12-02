@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { continuityNoteFor } from "../../src/core/backend.ts";
 import { FAKE_CURSOR_AGENT } from "../fixtures/paths.ts";
-import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, freshDir, openclaw, openclawAtLeast2026_11, openclawVersionText } from "./harness.ts";
+import { ISOLATED_STATE_DIR, LIVE_TIMEOUT_MS, describeLive, freshDir, keepAgentEntries, openclaw, openclawAtLeast2026_11, openclawVersionText } from "./harness.ts";
 
 // AD-15 with parity rows P11 (skills) and P12 (system prompt). Real Cursor sees OpenClaw's system
 // prompt: a reply rule that lives only in the workspace's SOUL.md (OpenClaw injects it, Cursor does not
@@ -18,6 +18,7 @@ describeLive("skills and system prompt (P11, P12)", () => {
   const CONFIG_COMMAND = "plugins.entries.openclaw-all-cli.config.cursor-cli.command";
   const stamp = Date.now();
   const agent = "oac-skills";
+  let restoreAgentEntries: (() => void) | undefined;
   const workspace = join(root, "workspace");
   const skill = `oac-greeting-${stamp}`;
   const RULE_TOKEN = `SP-${stamp}`;
@@ -30,6 +31,7 @@ describeLive("skills and system prompt (P11, P12)", () => {
     // process's cwd: only the catalog in the system prompt can tell Cursor it exists.
     mkdirSync(skillDir, { recursive: true });
     mkdirSync(workspace, { recursive: true });
+    restoreAgentEntries = keepAgentEntries();
     expect(openclaw(["agents", "add", agent, "--non-interactive", "--workspace", workspace, "--model", "cursor-cli/auto"]).status).toBe(0);
     // `agents add` seeds the bootstrap files: drop the first-run ritual and write our own.
     rmSync(join(workspace, "BOOTSTRAP.md"), { force: true });
@@ -42,12 +44,16 @@ describeLive("skills and system prompt (P11, P12)", () => {
   }, 120_000);
 
   afterAll(() => {
-    openclaw(["config", "unset", "tools.deny"]);
-    openclaw(["config", "unset", CONFIG_COMMAND]);
-    openclaw(["agents", "delete", agent, "--force"]);
-    rmSync(skillDir, { recursive: true, force: true });
-    if (existsSync(managedSkills) && readdirSync(managedSkills).length === 0) rmSync(managedSkills, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
+    try {
+      openclaw(["config", "unset", "tools.deny"]);
+      openclaw(["config", "unset", CONFIG_COMMAND]);
+      openclaw(["agents", "delete", agent, "--force"]);
+      rmSync(skillDir, { recursive: true, force: true });
+      if (existsSync(managedSkills) && readdirSync(managedSkills).length === 0) rmSync(managedSkills, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      restoreAgentEntries?.();
+    }
   }, 120_000);
 
   type Turn = { reply: string; tools: string[]; status: number | null; raw: string };

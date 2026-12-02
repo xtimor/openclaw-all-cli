@@ -10,8 +10,10 @@ import {
   ISOLATED_STATE_DIR,
   LIVE,
   LIVE_TIMEOUT_MS,
+  authoredAgents,
   connectApprovalClient,
   describeLive,
+  keepAgentEntries,
   openclaw,
   openclawAsync,
   startGateway,
@@ -49,6 +51,7 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
   let root = "";
   /** The main agent's workspace for this file: a fresh one in `root` (see beforeAll). */
   let WORKSPACE = "";
+  let restoreAgentEntries: (() => void) | undefined;
   let gateway: TestGateway;
   const prior = new Map<string, string | undefined>();
   let counter = 0;
@@ -170,15 +173,23 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
     const git = spawnSync("git", ["init", "-q"], { cwd: WORKSPACE, encoding: "utf8" });
     if (git.status !== 0) throw new Error(`setup: git init in ${WORKSPACE} failed: ${git.error?.message ?? git.stderr}`);
     setConfig("agents.defaults.workspace", WORKSPACE);
+    // A main agent entry in the config pins its own workspace over the default (OpenClaw 2026.12.1's `agents add` writes
+    // one, backlog 70): point it here too, whichever file ran before this one, and put the entries back afterwards.
+    restoreAgentEntries = keepAgentEntries();
+    if (authoredAgents().entries?.main !== undefined) setConfig("agents.entries.main.workspace", WORKSPACE);
     setConfig("agents.defaults.skipBootstrap", "true", true);
     gateway = await startGateway(PORT);
   }, LIVE_TIMEOUT_MS);
 
   // Leave nothing behind: every config key, the Gateway, the temp dir.
   afterAll(async () => {
-    await gateway?.stop();
-    if (prior.size > 0) restoreConfig();
-    if (root) rmSync(root, { recursive: true, force: true });
+    try {
+      await gateway?.stop();
+      if (prior.size > 0) restoreConfig();
+      if (root) rmSync(root, { recursive: true, force: true });
+    } finally {
+      restoreAgentEntries?.();
+    }
   }, 180_000);
 
   it(

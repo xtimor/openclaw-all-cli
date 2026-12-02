@@ -9,6 +9,7 @@ import { cursorCatalog } from "../regression/harness.ts";
 import {
   ISOLATED_STATE_DIR,
   describeLive,
+  keepAgentEntries,
   openclaw,
   openclawAsync,
   openclawAtLeast2026_11,
@@ -25,6 +26,7 @@ import {
 describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19)", () => {
   const root = mkdtempSync(join(tmpdir(), "oac-live-ops-"));
   const AGENTS = ["oac-ops-a", "oac-ops-b"];
+  let restoreAgentEntries: (() => void) | undefined;
   const CONFIG_COMMAND = "plugins.entries.openclaw-all-cli.config.cursor-cli.command";
   const stamp = Date.now();
   let port = 18930;
@@ -123,6 +125,7 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
   beforeAll(() => {
     // The plugin loads at Gateway startup only when the config names it (OpenClaw #148584).
     expect(openclaw(["config", "set", "agents.defaults.model.primary", "cursor-cli/auto"]).status).toBe(0);
+    restoreAgentEntries = keepAgentEntries();
     for (const agent of AGENTS) {
       const workspace = join(root, `workspace-${agent}`);
       mkdirSync(workspace, { recursive: true });
@@ -136,10 +139,14 @@ describeLive("operations: caps, version floor, orphans, unload, timers (P17, P19
   }, 120_000);
 
   afterAll(async () => {
-    useCommand(undefined);
-    openclaw(["config", "unset", "agents.defaults.model.primary"]);
-    for (const agent of AGENTS) openclaw(["agents", "delete", agent, "--force"]);
-    rmSync(root, { recursive: true, force: true });
+    try {
+      useCommand(undefined);
+      openclaw(["config", "unset", "agents.defaults.model.primary"]);
+      for (const agent of AGENTS) openclaw(["agents", "delete", agent, "--force"]);
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      restoreAgentEntries?.();
+    }
   }, 120_000);
 
   it("runs 20 turns on each of two agents in parallel through one Gateway, all succeeding", async () => {

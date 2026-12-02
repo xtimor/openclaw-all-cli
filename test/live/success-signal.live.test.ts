@@ -10,6 +10,7 @@ import {
   LIVE_TIMEOUT_MS,
   describeLive,
   hostRunScratch,
+  keepAgentEntries,
   openclaw,
   openclawAsync,
   openclawReplaysSwitchHistory,
@@ -54,6 +55,7 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
   let requestLog = "";
   const prior = new Map<string, string | undefined>();
   const agentsAdded: string[] = [];
+  let restoreAgentEntries: (() => void) | undefined;
   const stamp = Date.now();
 
   const workspaceOf = (agent: string) => join(root, `workspace-${agent}`);
@@ -159,6 +161,7 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
     // The plugin loads at Gateway startup only when the config names it (OpenClaw #148584).
     expect(openclaw(["config", "set", "agents.defaults.model.primary", "cursor-cli/auto"]).status).toBe(0);
     // Two agents, each with its own workspace under the test's temp root.
+    restoreAgentEntries = keepAgentEntries();
     for (const agent of [AGENT_A, AGENT_B]) {
       mkdirSync(workspaceOf(agent), { recursive: true });
       const added = openclaw(["agents", "add", agent, "--non-interactive", "--workspace", workspaceOf(agent), "--model", "cursor-cli/auto"]);
@@ -174,17 +177,21 @@ describeLive("success signal: API turn, then cursor-cli with tools, streaming, a
 
   // Leave nothing behind: the watcher, the Gateway, the agents, the config keys, the mock, the temp dir.
   afterAll(async () => {
-    watcher?.close();
-    await gateway?.stop();
-    for (const agent of agentsAdded) openclaw(["agents", "delete", agent, "--force"]);
-    for (const key of CONFIG_KEYS) {
-      if (!prior.has(key)) continue;
-      const value = prior.get(key);
-      if (value === undefined) openclaw(["config", "unset", key]);
-      else openclaw(["config", "set", key, value, "--strict-json"]);
+    try {
+      watcher?.close();
+      await gateway?.stop();
+      for (const agent of agentsAdded) openclaw(["agents", "delete", agent, "--force"]);
+      for (const key of CONFIG_KEYS) {
+        if (!prior.has(key)) continue;
+        const value = prior.get(key);
+        if (value === undefined) openclaw(["config", "unset", key]);
+        else openclaw(["config", "set", key, value, "--strict-json"]);
+      }
+      await mock?.stop();
+      if (root) rmSync(root, { recursive: true, force: true });
+    } finally {
+      restoreAgentEntries?.();
     }
-    await mock?.stop();
-    if (root) rmSync(root, { recursive: true, force: true });
   }, 240_000);
 
   /**
