@@ -58,3 +58,4 @@ A race in the test, not a plugin defect: the config change (or #39's logout) rea
 ## Notes
 
 - Regression finding: fixed at once, no triage (owner decision 2026-11-28).
+- Decision: built, not blocked, although the scenario was not red on the branch unforced. It was red in release dry run 46914450518 on main b70bc77; locally, on unchanged HEAD code, it was red only with the Connect click held until the Gateway's catalog-ready event, and unforced local runs were green twice (timing-dependent). Built after the #136 precedent (a scenario race fixed in the test) and because the owner accepted test-only fixes of regression issues whose cause is in the test (2026-12-02).

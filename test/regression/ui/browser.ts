@@ -210,7 +210,7 @@ const showAllButton = (ui: UiPage): Locator => ui.page.getByRole("button", { nam
 
 /**
  * Shows the whole 2026.12.x provider list: presses "Show all <n> providers" whenever the list offers it, until it no
- * longer does and the plugin's group has its Connect button, or 30 s passed. Pressing it more than once is what the page
+ * longer does and the plugin's group has its Connect button, or `timeoutMs` (30 s) passed. Pressing it more than once is what the page
  * needs (issue #152): 2026.12.1's `model-providers-page-*.js` keeps "Show all" in the list's own state and draws the list
  * in one of two places, as "Connect a provider" above the provider cards while no provider counts as connected and as "Add
  * a provider" below them once one does (a profile, a key, or a listed model). When that changes while the page is open,
@@ -218,7 +218,7 @@ const showAllButton = (ui: UiPage): Locator => ui.page.getByRole("button", { nam
  * example, when the cursor-cli models come in after the page rendered without them (the catalog was still pending after a
  * plugin config change, and no provider had a profile).
  */
-async function showWholeProviderList(ui: UiPage): Promise<void> {
+async function showWholeProviderList(ui: UiPage, timeoutMs = 30_000): Promise<void> {
   await pollUntil(
     async () => {
       if ((await showAllButton(ui).count()) > 0) {
@@ -229,18 +229,25 @@ async function showWholeProviderList(ui: UiPage): Promise<void> {
       return (await connectGroupButton(ui).count()) > 0;
     },
     Boolean,
-    30_000,
+    timeoutMs,
   );
 }
 
-/** The 2026.12.x provider list as the page draws it now, for a failure message: its title, the providers it lists, and "Show all". */
-async function providerListState(ui: UiPage): Promise<string> {
-  const list = ui.page.locator("[data-models-catalog]").first();
-  if ((await list.count()) === 0) return "the page draws no provider list";
-  const title = (await visibleText(list, 1_000)).split("\n")[0];
-  const ids = await list.locator("[data-models-catalog-provider]").evaluateAll((items) => items.map((item) => item.getAttribute("data-models-catalog-provider")));
-  const folded = (await showAllButton(ui).count()) > 0 ? `, folded behind "${await visibleText(showAllButton(ui), 1_000)}"` : "";
-  return `provider list "${title}" lists ${JSON.stringify(ids)}${folded}`;
+/**
+ * The 2026.12.x provider list as the page draws it now, for a failure message: its title, the providers it lists, and
+ * "Show all". Undefined when the page cannot be read (closed, or navigating), so a caller keeps its own error.
+ */
+async function providerListState(ui: UiPage): Promise<string | undefined> {
+  try {
+    const list = ui.page.locator("[data-models-catalog]").first();
+    if ((await list.count()) === 0) return "the page draws no provider list";
+    const title = (await visibleText(list, 1_000)).split("\n")[0];
+    const ids = await list.locator("[data-models-catalog-provider]").evaluateAll((items) => items.map((item) => item.getAttribute("data-models-catalog-provider")));
+    const folded = (await showAllButton(ui).count()) > 0 ? `, folded behind "${await visibleText(showAllButton(ui), 1_000)}"` : "";
+    return `provider list "${title}" lists ${JSON.stringify(ids)}${folded}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -274,20 +281,30 @@ const SAVE_OUTCOME = /accepted the key|says the key is invalid|could not be chec
 /**
  * In the provider list `openConnectDialog` opened: picks the plugin's group, which shows its sign-in method. Before 2026.12
  * that is the group's entry in the dialog; from 2026.12 the group's "Connect" button in the page's list, which opens the
- * dialog on the plugin's one method. A failure there names what the page's provider list showed.
+ * dialog on the plugin's one method. From 2026.12 the list can be drawn anew, folded, at any moment, also between
+ * finding the button and clicking it (`showWholeProviderList`): within one 30 s deadline the list is unfolded and the
+ * button clicked with a short timeout, and a click that finds no button unfolds the list again. When the deadline passes,
+ * the last click error is thrown with what the page's provider list showed (when the page could still be read).
  */
 export async function chooseProvider(ui: UiPage): Promise<void> {
   if (!listsProvidersOnPage()) {
     await ui.page.getByText(GROUP_LABEL, { exact: true }).first().click();
     return;
   }
-  // The list may have been drawn anew, folded, since `openConnectDialog` showed it whole (`showWholeProviderList`).
-  await showWholeProviderList(ui);
-  try {
-    await connectGroupButton(ui).click();
-  } catch (error) {
-    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${await providerListState(ui)}`, { cause: error });
+  const deadline = Date.now() + 30_000;
+  let failure: unknown = new Error(`no Connect: ${GROUP_LABEL} button within 30 s`);
+  while (Date.now() < deadline && !ui.page.isClosed()) {
+    await showWholeProviderList(ui, deadline - Date.now());
+    try {
+      await connectGroupButton(ui).click({ timeout: Math.max(1, Math.min(2_000, deadline - Date.now())) });
+      return;
+    } catch (error) {
+      failure = error;
+    }
   }
+  const state = await providerListState(ui);
+  if (state === undefined) throw failure;
+  throw new Error(`${failure instanceof Error ? failure.message : String(failure)}\n${state}`, { cause: failure });
 }
 
 /**

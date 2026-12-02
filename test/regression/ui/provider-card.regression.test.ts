@@ -109,10 +109,20 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
   }, 120_000);
 
   const ui = <T>(name: string, check: Parameters<typeof withUiPage<T>>[3]) => withUiPage(browser!, gateway!.port, name, check);
-  /** Points cursor-cli at the file's logged-in shim again (no key) and, where the catalog runs, waits until it lists again. */
+  /**
+   * Waits until the Gateway's `models.list` lists the shim's models again after `change`, a `config set` of the plugin's
+   * config, and fails the test when it does not within 60 s. Every version: the change replaces the plugin in the Gateway,
+   * and on 2026.10.x the catalog runs again, while from 2026.11 its catalog stays pending (no cursor-cli model) for a few
+   * seconds (issue #152).
+   */
+  const waitCatalogSettled = async (change: string) => {
+    const reading = await waitCatalog(gateway!.port, (ids) => ids.length > 1);
+    expect(reading.cursor.length, `the Gateway's catalog never listed the shim's models again after ${change}: models.list ${JSON.stringify(reading)}`).toBeGreaterThan(1);
+  };
+  /** Points cursor-cli at the file's logged-in shim again (no key) and waits until the Gateway lists its models again. */
   const restoreBase = async () => {
     configure({ [CURSOR_CONFIG_KEY]: { command: base!.command } });
-    if (catalogRuns) await waitCatalog(gateway!.port, (ids) => ids.length > 1);
+    await waitCatalogSettled("pointing cursor-cli at the logged-in shim again");
   };
 
   // #35: OpenClaw drew no plugin icon (the package shipped none); #45: the model setup page showed none for the API key
@@ -249,7 +259,7 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
         // A page opened before that, after #39's logout, counts no provider as connected and draws its provider list as
         // "Connect a provider"; the models then come in and the page draws the list anew as "Add a provider", folded (see
         // `showWholeProviderList` in browser.ts). Every version waits, so the page opens on the settled list.
-        await waitCatalog(gateway!.port, (ids) => ids.length > 1);
+        await waitCatalogSettled("pointing cursor-cli at the refusing shim");
         await ui("98-refused-key", async (ui) => {
           const before = await readProviderCard(ui);
           const logFrom = readFakeLog(refused.log).length;
