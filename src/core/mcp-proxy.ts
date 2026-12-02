@@ -9,8 +9,8 @@ import { Readable } from "node:stream";
  * proxy forwards each request to the target it was last pointed at (the core picks it: a warm
  * process keeps the one it opened with) and rejects calls outside a turn.
  *
- * It is a thin forwarder, not an MCP server: it reads no tool call and relays method, path,
- * body, and the response stream.
+ * It is a thin forwarder, not an MCP server: it relays method, path, body, and the response stream. Of a tool call it
+ * reads only the tool's name, never its arguments or result (`toolCalled`).
  */
 
 /** Where the current turn's MCP calls go: the host's loopback URL and the headers it expects. */
@@ -44,6 +44,11 @@ export type McpProxy = {
    * not offered.
    */
   setBackgroundTool(offered: boolean): void;
+  /**
+   * Whether a `tools/call` of the tool `name` was forwarded since the target was last set or cleared (a turn's start
+   * or end): the core's check that a run with an outputSchema called `structured_output` (#154).
+   */
+  toolCalled(name: string): boolean;
   /** Stops the server, ends running calls, and frees the port. Safe to call twice. */
   close(): Promise<void>;
 };
@@ -98,19 +103,25 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-/** One JSON-RPC request of a body: its id (null for a notification) and whether it is a `tools/call`. */
-type RequestInfo = { id: string | number | null; call: boolean };
+/** One JSON-RPC request of a body: its id (null for a notification), whether it is a `tools/call`, and that call's tool. */
+type RequestInfo = { id: string | number | null; call: boolean; tool?: string };
 
 /**
  * The requests in a body: one for a single request, one per element for a batch (the host accepts
- * batches). The tool and its arguments are never read, only the method name.
+ * batches). Only the method name and a call's tool name are read, never its arguments.
  */
 function requestsOf(body: Buffer): { batch: boolean; requests: RequestInfo[] } {
   try {
     const parsed: unknown = JSON.parse(body.toString("utf8"));
     const one = (value: unknown): RequestInfo => {
-      const record = value && typeof value === "object" ? (value as { id?: unknown; method?: unknown }) : {};
-      return { id: typeof record.id === "string" || typeof record.id === "number" ? record.id : null, call: record.method === "tools/call" };
+      const record = value && typeof value === "object" ? (value as { id?: unknown; method?: unknown; params?: unknown }) : {};
+      const call = record.method === "tools/call";
+      const tool = call && record.params && typeof record.params === "object" ? (record.params as { name?: unknown }).name : undefined;
+      return {
+        id: typeof record.id === "string" || typeof record.id === "number" ? record.id : null,
+        call,
+        ...(typeof tool === "string" ? { tool } : {}),
+      };
     };
     return Array.isArray(parsed) ? { batch: true, requests: parsed.map(one) } : { batch: false, requests: [one(parsed)] };
   } catch {
@@ -226,6 +237,8 @@ export async function startMcpProxy(options: StartMcpProxyOptions = {}): Promise
   const token = randomBytes(32).toString("hex");
   let target: McpTarget | undefined;
   let backgroundTool = false;
+  /** The tools called since the target was last set or cleared. */
+  const called = new Set<string>();
   let closed = false;
   /** Calls running against a target; they end when the target changes or the proxy closes. */
   const running = new Set<AbortController>();
@@ -252,6 +265,7 @@ export async function startMcpProxy(options: StartMcpProxyOptions = {}): Promise
     // Read after the body: the turn may have ended while the request was arriving.
     const current = target;
     if (!current) return reject(res, 503, "OpenClaw tools are not available outside a turn.", id);
+    for (const request of parsedBody.requests) if (request.tool !== undefined) called.add(request.tool);
     const controller = new AbortController();
     running.add(controller);
     // A tool call gets a deadline just under the CLI's own; on expiry the upstream request is
@@ -339,14 +353,19 @@ export async function startMcpProxy(options: StartMcpProxyOptions = {}): Promise
     setTarget(next) {
       if (closed) return;
       endRunning();
+      called.clear();
       target = { url: next.url, headers: { ...next.headers } };
     },
     clearTarget() {
       target = undefined;
+      called.clear();
       endRunning();
     },
     setBackgroundTool(offered) {
       backgroundTool = offered;
+    },
+    toolCalled(name) {
+      return called.has(name);
     },
     close() {
       closed = true;

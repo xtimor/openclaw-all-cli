@@ -58,6 +58,31 @@ const call = (p: McpProxy, init: RequestInit = {}, token: string | null = p.toke
   });
 
 describe("startMcpProxy", () => {
+  it("tells which tools were called since the target was set, single or batched, and forgets them at the next target or clear (#154)", async () => {
+    const target = await stub();
+    const p = await proxy();
+    const callOf = (name: unknown, id = 7) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } });
+    p.setTarget({ url: target.url, headers: {} });
+    expect(p.toolCalled("structured_output")).toBe(false);
+    // A list or a call without a string name is no call of a tool.
+    await call(p);
+    await call(p, { body: JSON.stringify(callOf(42)) });
+    expect(p.toolCalled("structured_output")).toBe(false);
+    await call(p, { body: JSON.stringify(callOf("structured_output")) });
+    expect(p.toolCalled("structured_output")).toBe(true);
+    expect(p.toolCalled("exec")).toBe(false);
+    p.setTarget({ url: target.url, headers: {} });
+    expect(p.toolCalled("structured_output")).toBe(false);
+    await call(p, { body: JSON.stringify([callOf("exec", 1), callOf("structured_output", 2)]) });
+    expect(p.toolCalled("exec")).toBe(true);
+    expect(p.toolCalled("structured_output")).toBe(true);
+    p.clearTarget();
+    expect(p.toolCalled("structured_output")).toBe(false);
+    // Outside a turn a call is refused and not counted.
+    await call(p, { body: JSON.stringify(callOf("structured_output")) });
+    expect(p.toolCalled("structured_output")).toBe(false);
+  });
+
   it("binds 127.0.0.1 on a random port with its own token", async () => {
     const a = await proxy();
     const b = await proxy();

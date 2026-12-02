@@ -90,20 +90,45 @@ export function askToolsNote(listed: readonly string[]): string | undefined {
   );
 }
 
-/** The tool a run with an `outputSchema` must end by calling; the host fails the run without that call. */
+/** The tool a run with an `outputSchema` must call; the host fails the run without that call. */
 export const HOST_STRUCTURED_TOOL = "structured_output";
 
 /**
  * AD-2: names OpenClaw and its tool, never a CLI. A model that does not infer the need from the tool's
- * description answers in prose and the run fails, so the prompt says it (issue #75). No re-prompt follows.
- * It ends the prompt (`composePrompt`'s `tail`): the host closes a collector child's prompt with "reply normally in
- * your final assistant message", and a codex model obeyed that last line and skipped the tool (bug 40).
+ * description answers in prose and the run fails, so the prompt says it (issue #75). It ends the prompt
+ * (`composePrompt`'s `tail`): the host closes a collector child's prompt with "reply normally in your final assistant
+ * message", and a codex model obeyed that last line and skipped the tool (bug 40).
+ *
+ * The host also fails a run whose final message is empty ("CLI backend returned an empty response"), with or without
+ * the call. The sentence once said only that prose alone fails, and gpt-5.5 took it to mean the answer goes through the
+ * tool instead of a message: it called the tool and then ended with no text, 2 of 2 runs on OpenClaw 2026.12.1 (#154).
+ * So it asks for both. A turn that still misses either gets one follow-up (`structuredFollowUp`).
  */
 export function structuredOutputNote(): string {
   return (
-    "[OpenClaw] Give your final answer by calling the OpenClaw `structured_output` tool. " +
-    "An answer in prose alone fails the run, also where the text above says to reply normally."
+    "[OpenClaw] Give your final answer by calling the OpenClaw `structured_output` tool, then also write that answer as your final message. " +
+    "An answer in prose alone fails the run, also where the text above says to reply normally, and so does an empty final message."
   );
+}
+
+/**
+ * AD-2: names OpenClaw and its tool, never a CLI. The one follow-up prompt of a turn whose host tool list offers
+ * `structured_output` (#154): sent in the same turn when its prompt ended without a call to the tool (the #75 symptom:
+ * the host fails the run with "structured_output was not called") or with the call but no reply text (the host fails
+ * it as an empty response). Nothing when the turn has both. `called`: a call to the tool went through the MCP proxy in
+ * this turn. `replied`: the turn has reply text.
+ */
+export function structuredFollowUp(called: boolean, replied: boolean): string | undefined {
+  if (!called) {
+    return (
+      "[OpenClaw] You did not call the OpenClaw `structured_output` tool, so this run fails. Call it now with your final answer. " +
+      (replied ? "Do not write the answer again." : "Then also write that answer as your final message.")
+    );
+  }
+  if (!replied) {
+    return "[OpenClaw] Your final message was empty, so this run fails. Write your final answer now as your final message. Do not call `structured_output` again.";
+  }
+  return undefined;
 }
 
 /**

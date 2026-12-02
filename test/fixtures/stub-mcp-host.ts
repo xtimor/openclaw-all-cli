@@ -12,20 +12,23 @@ export type StubRequest = {
 export const STUB_TOOL = "oac_echo";
 /** The stand-in for OpenClaw's `exec`; offered only with `startStubMcpHost({ execTool: true })`. */
 export const STUB_EXEC_TOOL = "exec";
+/** The stand-in for OpenClaw's `structured_output`; offered only with `startStubMcpHost({ structuredTool: true })`. */
+export const STUB_STRUCTURED_TOOL = "structured_output";
 
 /**
  * A stand-in for OpenClaw's per-run loopback MCP endpoint: MCP over HTTP with JSON replies and
  * one tool, `oac_echo`, that answers `echo:<text>`. With `execTool` it also offers `exec`, which
- * answers `stub-exec-ran:<command>` without running anything, and with `processTool` the name `process` (listed only,
- * never called: it tells the plugin that the turn can poll a command run in the background). It records every request
- * with its headers.
+ * answers `stub-exec-ran:<command>` without running anything, with `processTool` the name `process` (listed only,
+ * never called: it tells the plugin that the turn can poll a command run in the background), and with `structuredTool`
+ * `structured_output`, the tool of a run with an outputSchema, which answers `{"status":"recorded"}` like the host's. It
+ * records every request with its headers.
  *
  * The stub `exec` takes optional test knobs beside `command`: `delayMs` waits before the answer,
  * `keepaliveMs` writes a `\n` frame at that interval while it waits (like the host's keepalive),
  * and `hang` never answers. `closed()` counts calls whose client hung up before the answer, and
  * `maxInFlight()` is the most exec calls running at once.
  */
-export async function startStubMcpHost(options: { execTool?: boolean; processTool?: boolean } = {}) {
+export async function startStubMcpHost(options: { execTool?: boolean; processTool?: boolean; structuredTool?: boolean } = {}) {
   const requests: StubRequest[] = [];
   let closed = 0;
   let inFlight = 0;
@@ -87,6 +90,15 @@ export async function startStubMcpHost(options: { execTool?: boolean; processToo
                     },
                   ]
                 : []),
+              ...(options.structuredTool
+                ? [
+                    {
+                      name: STUB_STRUCTURED_TOOL,
+                      description: 'Call exactly once as {"result": ...}.',
+                      inputSchema: { type: "object", properties: { result: {} }, required: ["result"] },
+                    },
+                  ]
+                : []),
             ],
           });
         case "tools/call": {
@@ -97,6 +109,7 @@ export async function startStubMcpHost(options: { execTool?: boolean; processToo
             keepaliveMs?: number;
             hang?: boolean;
           };
+          if (rpc.params?.name === STUB_STRUCTURED_TOOL) return reply({ content: [{ type: "text", text: '{"status":"recorded"}' }] });
           if (rpc.params?.name === STUB_EXEC_TOOL) {
             const answer = { content: [{ type: "text", text: `stub-exec-ran:${String(args.command)}` }] };
             if (!args.delayMs && !args.hang) return reply(answer);
