@@ -744,6 +744,28 @@ tests = [
   { file = "test/live/exec-tool.live.test.ts", name = "runs a command through OpenClaw exec in the workspace, while Cursor's home still denies Shell", tier = "live", reproduces = true },
 ]
 
+# Release dry run 47011846605 (round 9, OpenClaw 2026.12.1): exec-tool's #76 row passed only on a retry; the first reply
+# quoted `out:d90a...` while the marker the script writes held `3669...`, so the script ran more than once in the turn.
+# Instrumented runs (backlog 73) matched every run of the script to one `tools/call` of the model's: the model (Auto)
+# took the short output for a process handle, polled `process` with it, and ran the script again (3 runs in one turn),
+# then picked one run's output to quote. One call never ran twice. The plugin's exec sentence (#76's shell sentence)
+# now says a finished call returns the command's own output, whatever it looks like, and not to run the command again
+# to check it. The shell-hint tests of that sentence are red on 82f5c73's turn-prompt.ts and green after the fix (unit
+# tests of a live-tier bug, so reproduces = false by the ledger rules).
+[[bug]]
+issue = 156
+title = "On OpenClaw 2026.12.1 the #76 unnamed-command reply carries the output of another run of the script"
+family = "native-tools-note"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/shell-hint.test.ts", name = "says a finished exec result is the command's output and not to run the command again to check it", tier = "unit", reproduces = false },
+  { file = "test/shell-hint.test.ts", name = "lets the model poll process only with the session exec names for a command still running (issue #156)", tier = "unit", reproduces = false },
+  { file = "test/live/exec-tool.live.test.ts", name = "#76: a command asked for without naming a tool runs through OpenClaw exec in agent mode", tier = "live", reproduces = false },
+  { file = "src/core/mcp-proxy.test.ts", name = "forwards a tools/call to the host exactly once, also when the host drops the connection", tier = "unit", reproduces = false },
+]
+no_test_reason = "the live #76 row was never red here (4 of 4 green on 82f5c73, 5 of 5 after the fix); the defect behind the CI failure, the model running the command again in one turn, did show on 82f5c73: in instrumented run 4 the script ran 3 times from 3 model exec calls, and only the quote the row checks happened to match the last run (evidence in the backlog 73 plan)"
+
 # Release dry run round 6 (run 46855260646, OpenClaw 2026.12.1, the new latest): four Control UI scenarios waited 30 s for
 # the Models page's "Connect provider" / "Add account" button and failed. 2026.12.1 dropped that page-level button and lists
 # the providers on the page ("Add a provider", one "Connect: <provider label>" button each, the rest behind "Show all");
