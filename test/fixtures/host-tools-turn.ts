@@ -11,7 +11,18 @@ import { MCP_CONFIG_TEST_KEY, withHostMcp } from "./host-mcp.ts";
 /** Turns against a fake host whose MCP tool list the test names: what each prompt the CLI got looked like. */
 export const HOME = { dir: "/agent/openclaw-all-cli/acme-cli", env: { ACME_HOME: "/agent/openclaw-all-cli/acme-cli" } };
 
-function adapterRecording(prompts: string[], opens: OpenParams[]): CliAdapter {
+/**
+ * A model that does what a run with an outputSchema asks: when `offersStructured()` (this turn's host tool list holds
+ * `structured_output`), each prompt shows a call of the tool, as the Cursor adapter names it, before it replies, so the
+ * core sends no follow-up (#154).
+ */
+function* structuredOutputCall(prompt: number): Generator<NormalizedEvent> {
+  const toolCallId = `structured-${prompt}`;
+  yield { kind: "toolStart", toolCallId, name: "mcp__openclaw__structured_output", args: { result: "ok" } };
+  yield { kind: "toolResult", toolCallId, name: "mcp__openclaw__structured_output", result: { status: "recorded" } };
+}
+
+function adapterRecording(prompts: string[], opens: OpenParams[], offersStructured: () => boolean): CliAdapter {
   return {
     id: "acme", displayName: "Acme", command: "acme", launchArgs: ["serve"], defaultModel: "acme-cli/auto",
     manifest: createManifest("1", {}), alwaysOnNativeTools: ["read"], clearEnv: [],
@@ -24,6 +35,7 @@ function adapterRecording(prompts: string[], opens: OpenParams[]): CliAdapter {
         prompt: (text: string) => {
           prompts.push(text);
           return (async function* (): AsyncGenerator<NormalizedEvent> {
+            if (offersStructured()) yield* structuredOutputCall(prompts.length);
             yield { kind: "result", text: "ok", stopReason: "end_turn" };
           })();
         },
@@ -54,17 +66,19 @@ function warmHost(): LiveSessionCapability {
  * `names` null: the host's tool list cannot be read; a function: the list for each turn (0-based), null for a turn
  * whose list cannot be read. `marker` false: the host did not flag a host shell. `ctx`: more turn context fields
  * (e.g. `executionMode`). `noTarget`: the turns whose MCP config file names no usable target (a missing file).
- * `continuity`: the core's continuity note for a fresh chat (`ExecuteOptions.continuity`).
+ * `continuity`: the core's continuity note for a fresh chat (`ExecuteOptions.continuity`). `complies`: the turns whose
+ * model calls `structured_output` when the turn's list offers it (default: every turn).
  */
 export async function turnWithHostTools(
   names: string[] | null | ((turn: number) => string[] | null),
-  { marker = true, turns = 1, ctx: extra = {} as Record<string, unknown>, noTarget = (_turn: number): boolean => false, continuity = false } = {},
+  { marker = true, turns = 1, ctx: extra = {} as Record<string, unknown>, noTarget = (_turn: number): boolean => false, continuity = false, complies = (_turn: number): boolean => true } = {},
 ) {
   let turn = 0;
+  const listFor = (at: number) => (typeof names === "function" ? names(at) : names);
   const server = createServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      const list = typeof names === "function" ? names(turn) : names;
+      const list = listFor(turn);
       if (list === null) {
         res.writeHead(500);
         return void res.end();
@@ -83,7 +97,8 @@ export async function turnWithHostTools(
   try {
     const hostFor = (configFile: string) => withHostMcp(marker ? ["serve", HOST_SHELL_ARG] : ["serve"], { PATH: "/bin", [MCP_CONFIG_TEST_KEY]: configFile });
     const liveSession = warmHost();
-    const execute = createExecute(adapterRecording(prompts, opens), { home: HOME, continuity });
+    const offersStructured = () => complies(turn) && !noTarget(turn) && (listFor(turn)?.includes("structured_output") ?? false);
+    const execute = createExecute(adapterRecording(prompts, opens, offersStructured), { home: HOME, continuity });
     for (turn = 0; turn < turns; turn += 1) {
       const ctx = {
         command: "acme", cwd: "/work", prompt: `do it ${turn}`, modelId: "auto", systemPrompt: "", timeoutMs: 60_000,

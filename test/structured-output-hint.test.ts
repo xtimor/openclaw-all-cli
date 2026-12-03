@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CONTINUITY_NOTE, structuredOutputNote } from "../src/core/turn-prompt.ts";
+import { CONTINUITY_NOTE, showsStructuredOutputCall, structuredFollowUp, structuredOutputNote } from "../src/core/turn-prompt.ts";
 import { turnWithHostTools } from "./fixtures/host-tools-turn.ts";
 
 // Issue #75 (ticket 24): a run with an outputSchema succeeds only if the model calls the host's
@@ -83,6 +83,33 @@ describe("structured_output hint", () => {
 
   it("does not name a CLI", () => {
     expect(structuredOutputNote()).not.toMatch(/cursor|acme|claude|gemini/i);
+    for (const [called, replied] of [[false, false], [false, true], [true, false]] as const) {
+      expect(structuredFollowUp(called, replied)).not.toMatch(/cursor|acme|claude|gemini/i);
+    }
+  });
+
+  it("knows a structured_output call by its tool event's name: the MCP name under the plugin's server, or the bare name (#154)", () => {
+    expect(showsStructuredOutputCall("mcp__openclaw__structured_output")).toBe(true);
+    expect(showsStructuredOutputCall("structured_output")).toBe(true);
+    for (const name of ["mcp__other__structured_output", "mcp__openclaw__structured_output_v2", "mcp__openclaw__oac_echo", "exec", "openclaw: structured_output", ""]) {
+      expect(showsStructuredOutputCall(name)).toBe(false);
+    }
+  });
+
+  it("asks for the reply as well as the call, since the host fails an empty final message too (#154)", () => {
+    expect(structuredOutputNote()).toMatch(/`structured_output` tool, then also write that answer as your final message/);
+    expect(structuredOutputNote()).toMatch(/empty final message/);
+    expect(structuredFollowUp(true, true)).toBeUndefined();
+  });
+
+  it("follows up a warm turn whose list offers the tool when the model skips it, and only such a turn (#154)", async () => {
+    // Turn 1 offers the tool and the model skips it: one follow-up after the turn's prompt.
+    const skipped = await turnWithHostTools(["read", "structured_output"], { turns: 2, complies: (turn) => turn === 0 });
+    expect(skipped.opens).toHaveLength(1);
+    expect(skipped.prompts.slice(1)).toEqual(["do it 1", structuredFollowUp(false, true)]);
+    // Turn 1 does not offer it (no outputSchema there): nothing follows.
+    const plain = await turnWithHostTools((turn) => (turn === 0 ? ["read", "structured_output"] : ["read"]), { turns: 2, complies: (turn) => turn === 0 });
+    expect(plain.prompts.slice(1)).toEqual(["do it 1"]);
   });
 });
 

@@ -1,4 +1,4 @@
-import { splitMcpArgs } from "./mcp-target.ts";
+import { OPENCLAW_MCP_SERVER, splitMcpArgs } from "./mcp-target.ts";
 import { SYSTEM_PROMPT_TRANSPORT_MARKER, neutralizeBlockMarkers } from "./system-prompt.ts";
 import type { ExecutionMode } from "./ports.ts";
 import type { ExecuteContext } from "./sdk-types.ts";
@@ -90,20 +90,58 @@ export function askToolsNote(listed: readonly string[]): string | undefined {
   );
 }
 
-/** The tool a run with an `outputSchema` must end by calling; the host fails the run without that call. */
+/** The tool a run with an `outputSchema` must call; the host fails the run without that call. */
 export const HOST_STRUCTURED_TOOL = "structured_output";
 
 /**
+ * Whether a turn's `toolStart` shows a call of the host's `structured_output` (#154). An adapter names an MCP call in
+ * OpenClaw's terms, `mcp__<server>__<tool>` (the ACP transport's `DescribeToolCall`), and the plugin gives its proxy the server name
+ * `OPENCLAW_MCP_SERVER`, so the call shows as `mcp__openclaw__structured_output`; the bare tool name counts too, for an
+ * adapter that shows the host's tool as the host names it. Checked live with the first adapter's pinned CLI: its ACP
+ * updates title the call `openclaw: structured_output` (the live tier's turn meter logged it in each run of the #75 and
+ * bug 40 rows), and the adapter shows it as `mcp__openclaw__structured_output`. Only the display name is read, never the
+ * arguments, and the MCP proxy reads nothing of the call (AD-12).
+ */
+export function showsStructuredOutputCall(name: string): boolean {
+  return name === HOST_STRUCTURED_TOOL || name === `mcp__${OPENCLAW_MCP_SERVER}__${HOST_STRUCTURED_TOOL}`;
+}
+
+/**
  * AD-2: names OpenClaw and its tool, never a CLI. A model that does not infer the need from the tool's
- * description answers in prose and the run fails, so the prompt says it (issue #75). No re-prompt follows.
- * It ends the prompt (`composePrompt`'s `tail`): the host closes a collector child's prompt with "reply normally in
- * your final assistant message", and a codex model obeyed that last line and skipped the tool (bug 40).
+ * description answers in prose and the run fails, so the prompt says it (issue #75). It ends the prompt
+ * (`composePrompt`'s `tail`): the host closes a collector child's prompt with "reply normally in your final assistant
+ * message", and a codex model obeyed that last line and skipped the tool (bug 40).
+ *
+ * The host also fails a run whose final message is empty ("CLI backend returned an empty response"), with or without
+ * the call. The sentence once said only that prose alone fails, and gpt-5.5 took it to mean the answer goes through the
+ * tool instead of a message: it called the tool and then ended with no text, 2 of 2 runs on OpenClaw 2026.12.1 (#154).
+ * So it asks for both. A turn that still misses either gets one follow-up (`structuredFollowUp`).
  */
 export function structuredOutputNote(): string {
   return (
-    "[OpenClaw] Give your final answer by calling the OpenClaw `structured_output` tool. " +
-    "An answer in prose alone fails the run, also where the text above says to reply normally."
+    "[OpenClaw] Give your final answer by calling the OpenClaw `structured_output` tool, then also write that answer as your final message. " +
+    "An answer in prose alone fails the run, also where the text above says to reply normally, and so does an empty final message."
   );
+}
+
+/**
+ * AD-2: names OpenClaw and its tool, never a CLI. The one follow-up prompt of a turn whose host tool list offers
+ * `structured_output` (#154): sent in the same turn when its prompt ended without a call to the tool (the #75 symptom:
+ * the host fails the run with "structured_output was not called") or with the call but no reply text (the host fails
+ * it as an empty response). Nothing when the turn has both. `called`: the turn's tool events show a call of the tool
+ * (`showsStructuredOutputCall`). `replied`: the turn has reply text.
+ */
+export function structuredFollowUp(called: boolean, replied: boolean): string | undefined {
+  if (!called) {
+    return (
+      "[OpenClaw] You did not call the OpenClaw `structured_output` tool, so this run fails. Call it now with your final answer. " +
+      (replied ? "Do not write the answer again." : "Then also write that answer as your final message.")
+    );
+  }
+  if (!replied) {
+    return "[OpenClaw] Your final message was empty, so this run fails. Write your final answer now as your final message. Do not call `structured_output` again.";
+  }
+  return undefined;
 }
 
 /**

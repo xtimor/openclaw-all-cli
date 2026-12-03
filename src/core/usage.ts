@@ -14,6 +14,18 @@ export function contextReading(usage: NormalizedUsage): number {
 }
 
 /**
+ * The usage of two prompts of one turn (the turn's prompt and its follow-up, #154), count by count. A count either
+ * reports is kept; one neither reports stays unset.
+ */
+export function addUsage(first: NormalizedUsage, second: NormalizedUsage): NormalizedUsage {
+  const sum: NormalizedUsage = {};
+  for (const key of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) {
+    if (first[key] !== undefined || second[key] !== undefined) sum[key] = count(first[key]) + count(second[key]);
+  }
+  return sum;
+}
+
+/**
  * Keeps a turn's usage from being read as a context size it cannot be (issue #40), and keeps that
  * reading from ever falling while the conversation only grows (issue #97). OpenClaw reads a CLI
  * turn's `input + cacheRead + cacheWrite` (`contextReading` above) as the context the model saw,

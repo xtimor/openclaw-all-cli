@@ -9,7 +9,7 @@ import { createLiveEntry, liveEntries, type LiveEntry, type LiveEntryDeps, type 
 import { listToolNames, type McpProxy } from "./mcp-proxy.ts";
 import { readTurnTarget, type TurnTarget } from "./mcp-target.ts";
 import { requiredCapabilities } from "./manifest.ts";
-import { boundTurnUsage, contextReading, readTurnUsage } from "./usage.ts";
+import { addUsage, boundTurnUsage, contextReading, readTurnUsage } from "./usage.ts";
 import { DeliveredPrompts, deliveredFileFor, planDelivery } from "./system-prompt.ts";
 import { ProcessPool, type TurnSlot } from "./pool.ts";
 import {
@@ -22,7 +22,9 @@ import {
   modeOf,
   offersHostWrites,
   shellNote,
+  showsStructuredOutputCall,
   splitHostShell,
+  structuredFollowUp,
   structuredOutputNote,
 } from "./turn-prompt.ts";
 import { ToolLedger } from "./tool-ledger.ts";
@@ -35,6 +37,9 @@ export { CONTINUITY_NOTE, CONTINUITY_NOTE_WITH_REPLAY, HOST_SHELL_ARG } from "./
 const DEFAULT_IDLE_MS = 15 * 60_000;
 /** AD-11: after an abort, the process gets this long to stop before it is closed. */
 const DEFAULT_ABORT_GRACE_MS = 5_000;
+
+/** What goes between the reply of a turn's prompt and the reply of its follow-up, when both have text (#154). */
+const REPLY_BREAK = "\n\n";
 
 /** How long before the CLI's MCP timeout the proxy stops a call. */
 const MCP_DEADLINE_MARGIN_MS = 5_000;
@@ -475,11 +480,18 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     // A warm process that the host serves `exec` reads the list on every turn too: the call deadline's tool error
     // advises the background only while this turn's list offers `process` (issue #150).
     const wantsBackground = active.proxy !== undefined && active.withoutHostShell !== true;
-    if (!opened && (wantsStructured || wantsAskTools || wantsBackground) && turnTarget.ok) {
+    // A process that sent the `structured_output` sentence reads the list on every warm turn too: the follow-up below
+    // goes only to a turn whose own list offers the tool (#154).
+    const checksStructured = active.structuredSent === true;
+    // This turn's host tool list offers `structured_output`, so the run has an outputSchema. A process opened for this
+    // turn read the list at open, and its pending sentence says whether the tool was in it.
+    let offersStructured = opened && active.structuredNote !== undefined;
+    if (!opened && (wantsStructured || wantsAskTools || wantsBackground || checksStructured) && turnTarget.ok) {
       const target = active.target ?? turnTarget.target;
       const listed = await listToolNames(target, ctx.abortSignal);
       if (wantsBackground) active.proxy!.setBackgroundTool(listed?.includes(HOST_PROCESS_TOOL) === true);
-      if (wantsStructured && listed?.includes(HOST_STRUCTURED_TOOL)) active.structuredNote = structuredOutputNote();
+      offersStructured = listed?.includes(HOST_STRUCTURED_TOOL) === true;
+      if (wantsStructured && offersStructured) active.structuredNote = structuredOutputNote();
       if (wantsAskTools && listed) {
         active.askToolsNote = askToolsNote(listed);
         if (offersHostWrites(listed) && !active.hostWrites) active.degraded = true;
@@ -509,46 +521,90 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     ctx.abortSignal?.throwIfAborted();
     // The session sends the prompt when the loop below takes its first event.
     timings.markPromptSent();
-    // Each tool call adds a model request to the turn's usage sum (issue #132).
+    // Each tool call adds a model request to the turn's usage sum (issue #132), and so does a follow-up prompt.
     let toolCalls = 0;
-    for await (const event of active.session.prompt(promptText, host?.images)) {
-      timings.markEvent(event.kind);
-      if (event.kind === "toolStart") toolCalls += 1;
-      if (event.kind === "usage") {
-        summary.usage = event.usage;
-        continue;
+    // The turn has reply text, its tool events show a `structured_output` call, and the follow-up prompts it sent (at
+    // most one, #154).
+    let replied = false;
+    let calledStructured = false;
+    let followUps = 0;
+    // The reply of the prompt a follow-up came after (its result is not passed on), and whether a paragraph break is
+    // still owed before the follow-up's first text: both replies non-empty are two paragraphs, not one glued word.
+    let earlierReply = "";
+    let breakOwed = false;
+    let sending: string | undefined = promptText;
+    let images = host?.images;
+    while (sending !== undefined) {
+      const text = sending;
+      sending = undefined;
+      for await (let event of active.session.prompt(text, images)) {
+        timings.markEvent(event.kind);
+        if (event.kind === "toolStart") toolCalls += 1;
+        if (event.kind === "usage") {
+          // A follow-up's usage adds to the prompt's: the turn's usage covers both.
+          summary.usage = summary.usage ? addUsage(summary.usage, event.usage) : event.usage;
+          continue;
+        }
+        if (!tools.admit(event)) continue;
+        if (event.kind === "toolStart" && showsStructuredOutputCall(event.name)) calledStructured = true;
+        if (event.kind === "text" && event.text.trim()) replied = true;
+        if (event.kind === "text" && event.text && breakOwed) {
+          breakOwed = false;
+          yield toRecord({ kind: "text", text: REPLY_BREAK });
+        }
+        if (event.kind === "result") {
+          delivery.recordResult();
+          if (event.text.trim()) replied = true;
+          // A run with an outputSchema that is about to fail (no `structured_output` call, or the call and no reply text)
+          // gets one follow-up prompt in the same turn (#154). The host sees one turn: this result is not passed on.
+          const followUp =
+            offersStructured && followUps === 0 && !ctx.abortSignal?.aborted
+              ? structuredFollowUp(calledStructured, replied)
+              : undefined;
+          if (followUp) {
+            followUps += 1;
+            sending = followUp;
+            earlierReply = event.text;
+            breakOwed = earlierReply !== "";
+            continue;
+          }
+        }
+        // The closing result carries the whole turn's reply, as the text events the host already got: the prompt's
+        // reply, then the follow-up's.
+        if (event.kind === "result" && earlierReply) event = { ...event, text: event.text ? `${earlierReply}${REPLY_BREAK}${event.text}` : earlierReply };
+        if (event.kind === "error") state.failed = true;
+        if (event.kind === "result" || event.kind === "error") {
+          closed = true;
+          if (event.kind === "result") timings.markEnd("ok");
+          else timings.markEnd("error", event.error.code);
+          for (const record of tools.closeOpen()) yield record;
+        }
+        if (event.kind === "result" && readsUsage && !summary.usage) {
+          summary.usage = await readTurnUsage(
+            adapter,
+            {
+              sessionId: active.session.sessionId,
+              startedAt,
+              endedAt: Date.now(),
+              env: processEnv(ctx),
+              ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
+            },
+            warn,
+          );
+        }
+        // Either source sums the turn's requests; a sum no request could hold is not a context size
+        // (issue #40), neither is a sum lower than one already shown for this process (issue #97), and neither is the
+        // sum of a turn that called a tool or sent a follow-up (issues #132, #154).
+        if (event.kind === "result" && summary.usage) {
+          const bounded = boundTurnUsage(summary.usage, active.session.contextCeiling, active.highestAcceptedContextReading, toolCalls + followUps);
+          if (!bounded.contextUnknown) active.highestAcceptedContextReading = contextReading(bounded);
+          summary.usage = bounded;
+        }
+        yield toRecord(event satisfies NormalizedEvent, summary);
       }
-      if (!tools.admit(event)) continue;
-      if (event.kind === "error") state.failed = true;
-      if (event.kind === "result") delivery.recordResult();
-      if (event.kind === "result" || event.kind === "error") {
-        closed = true;
-        if (event.kind === "result") timings.markEnd("ok");
-        else timings.markEnd("error", event.error.code);
-        for (const record of tools.closeOpen()) yield record;
-      }
-      if (event.kind === "result" && readsUsage && !summary.usage) {
-        summary.usage = await readTurnUsage(
-          adapter,
-          {
-            sessionId: active.session.sessionId,
-            startedAt,
-            endedAt: Date.now(),
-            env: processEnv(ctx),
-            ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
-          },
-          warn,
-        );
-      }
-      // Either source sums the turn's requests; a sum no request could hold is not a context size
-      // (issue #40), neither is a sum lower than one already shown for this process (issue #97), and neither is the
-      // sum of a turn that called a tool (issue #132).
-      if (event.kind === "result" && summary.usage) {
-        const bounded = boundTurnUsage(summary.usage, active.session.contextCeiling, active.highestAcceptedContextReading, toolCalls);
-        if (!bounded.contextUnknown) active.highestAcceptedContextReading = contextReading(bounded);
-        summary.usage = bounded;
-      }
-      yield toRecord(event satisfies NormalizedEvent, summary);
+      // The images went with the turn's prompt; a follow-up is text only.
+      images = undefined;
+      if (sending !== undefined) ctx.abortSignal?.throwIfAborted();
     }
     ctx.abortSignal?.throwIfAborted();
     if (!closed) {

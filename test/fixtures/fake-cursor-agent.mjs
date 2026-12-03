@@ -76,7 +76,14 @@
 // `{"tool":"exec","arguments":{...}}` or an array of such calls, run at the same time. It sends `initialize`,
 // `notifications/initialized` and `tools/call`, with the headers the server was given, then replies with each
 // tool's text joined by "|" (`mcp-error:<status>` for an HTTP error, `mcp-aborted` when `session/cancel`
-// arrived first; an `isError` result is prefixed `tool-error:`).
+// arrived first; an `isError` result is prefixed `tool-error:`). The JSON ends with its line, so text after it on later
+// lines (a sentence the plugin appends) is not part of it. With "[[quiet]]" in the prompt it replies nothing after the
+// calls (a model that ends its turn with an empty final message). Its usage is answered like any other prompt's. With
+// "[[announce]]" each call is also shown as Cursor shows an MCP call: a `tool_call` titled "MCP: tool", a
+// `tool_call_update` titled "<server>: <tool>" with `rawInput: {providerIdentifier, toolName, args}`, and a last update
+// `completed` (or `failed` for an `mcp-*` error).
+// "[[then]]<steer>[[/then]]" is taken off the prompt and steers the session's next prompt too: <steer> is added to that
+// prompt's text, whatever the plugin sent (a scripted answer to the plugin's own follow-up prompt).
 // "[[updates]]<json array>" sends each item as a `session/update` body, in order, a few ms apart, then ends the
 // turn. An item `{"$":"say","text":"..."}` sends a message chunk, `{"$":"crash"}` exits, `{"$":"ask","toolCall":{...}}` sends a permission request and waits for the answer, `{"$":"hang"}` waits for a
 // cancel and answers `cancelled`, `{"$":"end","stopReason":"..."}` answers at once with that stop reason, `{"$":"wait","ms":n}` pauses. Use it to script tool calls the way Cursor sends them.
@@ -263,12 +270,19 @@ const knownModel = (value) => MODELS.some((model) => model.modelId === value);
 
 async function runPrompt(id, params) {
   const session = sessions.get(params.sessionId);
-  const text = params.prompt.map((block) => block.text ?? "").join("\n");
+  const sent = params.prompt.map((block) => block.text ?? "").join("\n");
   cancelled.delete(params.sessionId);
   session.prompts += 1;
   const before = [...session.history];
-  session.history.push(text);
+  session.history.push(sent);
   saveSession(params.sessionId, session);
+  let text = session.then === undefined ? sent : `${sent}\n${session.then}`;
+  session.then = undefined;
+  const then = /\[\[then\]\]([\s\S]*?)\[\[\/then\]\]/.exec(text);
+  if (then) {
+    session.then = then[1];
+    text = text.replace(then[0], "");
+  }
   if (!text.includes("[[no-think]]")) update(params.sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
   const sleep = /\[\[sleep:(\d+)\]\]/.exec(text);
   if (sleep) await new Promise((resolve) => setTimeout(resolve, Number(sleep[1])));
@@ -301,14 +315,35 @@ async function runPrompt(id, params) {
     return reply(id, { stopReason: "cancelled" });
   }
   if (text.includes("[[mcp-call]]")) {
-    const spec = JSON.parse(text.slice(text.indexOf("[[mcp-call]]") + "[[mcp-call]]".length));
+    const spec = JSON.parse(text.slice(text.indexOf("[[mcp-call]]") + "[[mcp-call]]".length).split("\n")[0].replace("[[quiet]]", "").replace("[[announce]]", ""));
     const controller = new AbortController();
     mcpAborts.set(params.sessionId, controller);
-    const results = await Promise.all((Array.isArray(spec) ? spec : [spec]).map((call) => mcpCall(params.sessionId, call, controller.signal)));
+    const announce = text.includes("[[announce]]");
+    const results = await Promise.all(
+      (Array.isArray(spec) ? spec : [spec]).map(async (call, index) => {
+        // Like cursor-agent 2026.11.11: a placeholder `tool_call` first, then the update that names the server and tool.
+        const toolCallId = `mcp-${session.prompts}-${index}`;
+        const server = mcpServers.get(params.sessionId)?.[0]?.name ?? "mcp";
+        if (announce) {
+          update(params.sessionId, { sessionUpdate: "tool_call", toolCallId, title: "MCP: tool", kind: "other", status: "pending" });
+          update(params.sessionId, {
+            sessionUpdate: "tool_call_update",
+            toolCallId,
+            title: `${server}: ${call.tool}`,
+            kind: "other",
+            status: "in_progress",
+            rawInput: { providerIdentifier: server, toolName: call.tool, args: call.arguments ?? {} },
+          });
+        }
+        const result = await mcpCall(params.sessionId, call, controller.signal);
+        if (announce) update(params.sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: result.startsWith("mcp-") ? "failed" : "completed" });
+        return result;
+      }),
+    );
     mcpAborts.delete(params.sessionId);
     if (controller.signal.aborted) return reply(id, { stopReason: "cancelled" });
-    update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: results.join("|") } });
-    return reply(id, { stopReason: "end_turn" });
+    if (!text.includes("[[quiet]]")) update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: results.join("|") } });
+    return reply(id, { stopReason: "end_turn", ...promptUsage(text) });
   }
   if (text.includes("[[updates]]")) {
     const items = JSON.parse(text.slice(text.indexOf("[[updates]]") + "[[updates]]".length));
