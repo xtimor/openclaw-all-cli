@@ -219,7 +219,7 @@ tests = [
 # Release dry run 46946051579 (round 8, OpenClaw 2026.12.1): the #75 row failed its first try with "structured_output was
 # not called". Locally on HEAD it failed 2 of 2 another way: gpt-5.5 called structured_output, then ended with an empty
 # message (Cursor's chat store), and the host failed the run as "CLI backend returned an empty response". The #75 sentence
-# said only that prose alone fails; it now asks for the answer as the final message too (5 of 5 green after), and a turn
+# said only that prose alone fails; it now asks for the answer as the final message too (6 of 6 green after), and a turn
 # that still misses the call or the reply gets one follow-up prompt in the same turn (backlog 72).
 [[bug]]
 issue = 154

@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExecute, HOST_SHELL_ARG } from "../../src/core/execute.ts";
-import { createManifest, type CliAdapter, type CliSession, type McpServerSpec, type NormalizedEvent, type OpenParams } from "../../src/core/ports.ts";
+import { createManifest, type CliAdapter, type CliSession, type NormalizedEvent, type OpenParams } from "../../src/core/ports.ts";
 import type { LiveSessionCapability, LiveSessionHandle } from "../../src/core/sdk-types.ts";
 import { MCP_CONFIG_TEST_KEY, withHostMcp } from "./host-mcp.ts";
 
@@ -13,16 +13,13 @@ export const HOME = { dir: "/agent/openclaw-all-cli/acme-cli", env: { ACME_HOME:
 
 /**
  * A model that does what a run with an outputSchema asks: when `offersStructured()` (this turn's host tool list holds
- * `structured_output`), each prompt calls the tool through the session's MCP server before it replies, so the core sends
- * no follow-up (#154).
+ * `structured_output`), each prompt shows a call of the tool, as the Cursor adapter names it, before it replies, so the
+ * core sends no follow-up (#154).
  */
-async function callStructuredOutput(server: McpServerSpec | undefined): Promise<void> {
-  if (!server) return;
-  await fetch(server.url, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...server.headers },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "structured_output", arguments: { result: "ok" } } }),
-  }).then((res) => res.arrayBuffer());
+function* structuredOutputCall(prompt: number): Generator<NormalizedEvent> {
+  const toolCallId = `structured-${prompt}`;
+  yield { kind: "toolStart", toolCallId, name: "mcp__openclaw__structured_output", args: { result: "ok" } };
+  yield { kind: "toolResult", toolCallId, name: "mcp__openclaw__structured_output", result: { status: "recorded" } };
 }
 
 function adapterRecording(prompts: string[], opens: OpenParams[], offersStructured: () => boolean): CliAdapter {
@@ -38,7 +35,7 @@ function adapterRecording(prompts: string[], opens: OpenParams[], offersStructur
         prompt: (text: string) => {
           prompts.push(text);
           return (async function* (): AsyncGenerator<NormalizedEvent> {
-            if (offersStructured()) await callStructuredOutput(params.mcpServers?.[0]);
+            if (offersStructured()) yield* structuredOutputCall(prompts.length);
             yield { kind: "result", text: "ok", stopReason: "end_turn" };
           })();
         },

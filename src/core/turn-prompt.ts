@@ -1,4 +1,4 @@
-import { splitMcpArgs } from "./mcp-target.ts";
+import { OPENCLAW_MCP_SERVER, splitMcpArgs } from "./mcp-target.ts";
 import { SYSTEM_PROMPT_TRANSPORT_MARKER, neutralizeBlockMarkers } from "./system-prompt.ts";
 import type { ExecutionMode } from "./ports.ts";
 import type { ExecuteContext } from "./sdk-types.ts";
@@ -94,6 +94,19 @@ export function askToolsNote(listed: readonly string[]): string | undefined {
 export const HOST_STRUCTURED_TOOL = "structured_output";
 
 /**
+ * Whether a turn's `toolStart` shows a call of the host's `structured_output` (#154). An adapter names an MCP call in
+ * OpenClaw's terms, `mcp__<server>__<tool>` (the ACP transport's `DescribeToolCall`), and the plugin gives its proxy the server name
+ * `OPENCLAW_MCP_SERVER`, so the call shows as `mcp__openclaw__structured_output`; the bare tool name counts too, for an
+ * adapter that shows the host's tool as the host names it. Checked live with the first adapter's pinned CLI: its ACP
+ * updates title the call `openclaw: structured_output` (the live tier's turn meter logged it in each run of the #75 and
+ * bug 40 rows), and the adapter shows it as `mcp__openclaw__structured_output`. Only the display name is read, never the
+ * arguments, and the MCP proxy reads nothing of the call (AD-12).
+ */
+export function showsStructuredOutputCall(name: string): boolean {
+  return name === HOST_STRUCTURED_TOOL || name === `mcp__${OPENCLAW_MCP_SERVER}__${HOST_STRUCTURED_TOOL}`;
+}
+
+/**
  * AD-2: names OpenClaw and its tool, never a CLI. A model that does not infer the need from the tool's
  * description answers in prose and the run fails, so the prompt says it (issue #75). It ends the prompt
  * (`composePrompt`'s `tail`): the host closes a collector child's prompt with "reply normally in your final assistant
@@ -115,8 +128,8 @@ export function structuredOutputNote(): string {
  * AD-2: names OpenClaw and its tool, never a CLI. The one follow-up prompt of a turn whose host tool list offers
  * `structured_output` (#154): sent in the same turn when its prompt ended without a call to the tool (the #75 symptom:
  * the host fails the run with "structured_output was not called") or with the call but no reply text (the host fails
- * it as an empty response). Nothing when the turn has both. `called`: a call to the tool went through the MCP proxy in
- * this turn. `replied`: the turn has reply text.
+ * it as an empty response). Nothing when the turn has both. `called`: the turn's tool events show a call of the tool
+ * (`showsStructuredOutputCall`). `replied`: the turn has reply text.
  */
 export function structuredFollowUp(called: boolean, replied: boolean): string | undefined {
   if (!called) {

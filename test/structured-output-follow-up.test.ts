@@ -13,8 +13,9 @@ import { MCP_CONFIG_TEST_KEY, withHostMcp } from "./fixtures/host-mcp.ts";
  * Issue #154 (backlog 72): a run with an outputSchema fails when its turn ends without a `structured_output` call (#75)
  * or with the call and an empty final message (the host's "CLI backend returned an empty response"); gpt-5.5 did the
  * latter on OpenClaw 2026.12.1. Such a turn gets one follow-up prompt in the same turn. End to end without Cursor: the
- * real backend and MCP proxy, the fake `cursor-agent` scripted like the model, and a stand-in for the host's endpoint
- * that offers `structured_output`.
+ * real backend and MCP proxy, the fake `cursor-agent` scripted like the model (its MCP calls announced as Cursor shows
+ * them: "openclaw: structured_output"), and a stand-in for the host's endpoint that offers `structured_output`. The core
+ * learns of the call from the turn's tool events, never from the proxy (AD-12).
  */
 describe("structured_output follow-up (#154)", () => {
   const scratch = mkdtempSync(join(tmpdir(), "oac-structured-"));
@@ -55,7 +56,7 @@ describe("structured_output follow-up (#154)", () => {
       records.push(record as Record<string, any>);
     }
     const parse = backend.parseJsonlEvent!;
-    const events = records.map((record) => parse(JSON.stringify(record), {} as never) as { kind?: string; text?: string; usage?: Record<string, unknown> } | null);
+    const events = records.map((record) => parse(JSON.stringify(record), {} as never) as { kind?: string; text?: string; name?: string; usage?: Record<string, unknown> } | null);
     const results = events.filter((event) => event?.kind === "result");
     const deltas = events.flatMap((event) => (event?.kind === "text" ? [event.text ?? ""] : [])).join("");
     const prompts = readFileSync(log, "utf8")
@@ -64,15 +65,17 @@ describe("structured_output follow-up (#154)", () => {
       .map((line) => JSON.parse(line) as { method?: string; params?: { prompt?: Array<{ text?: string }> } })
       .filter((entry) => entry.method === "session/prompt")
       .map((entry) => (entry.params?.prompt ?? []).map((block) => block.text ?? "").join("\n"));
-    return { results, deltas, prompts, structuredCalls: () => host.toolCalls().filter((call) => call.rpc?.params?.name === STUB_STRUCTURED_TOOL) };
+    const toolStarts = events.flatMap((event) => (event?.kind === "toolStart" ? [event.name ?? ""] : []));
+    return { results, deltas, prompts, toolStarts, structuredCalls: () => host.toolCalls().filter((call) => call.rpc?.params?.name === STUB_STRUCTURED_TOOL) };
   }
 
-  const structuredCall = `[[mcp-call]]${JSON.stringify({ tool: STUB_STRUCTURED_TOOL, arguments: { result: { reply: "ok" } } })}`;
+  const structuredCall = `[[mcp-call]]${JSON.stringify({ tool: STUB_STRUCTURED_TOOL, arguments: { result: { reply: "ok" } } })}[[announce]]`;
 
   it("sends no follow-up when the model calls structured_output and replies", async () => {
     const host = await startHost();
-    const { results, prompts, structuredCalls } = await turn(host, structuredCall);
+    const { results, prompts, structuredCalls, toolStarts } = await turn(host, structuredCall);
     expect(prompts).toHaveLength(1);
+    expect(toolStarts).toEqual(["mcp__openclaw__structured_output"]);
     expect(prompts[0]!.endsWith(structuredOutputNote())).toBe(true);
     expect(structuredCalls()).toHaveLength(1);
     expect(results).toHaveLength(1);
@@ -104,9 +107,10 @@ describe("structured_output follow-up (#154)", () => {
     expect(deltas).toBe("ok");
   });
 
-  it("asks for both when the turn has neither", async () => {
+  it("asks for both when the turn has neither (a call of another OpenClaw tool does not count)", async () => {
     const host = await startHost();
-    const { prompts } = await turn(host, `${structuredCall.replace(STUB_STRUCTURED_TOOL, "oac_echo")}[[quiet]]`);
+    const { prompts, toolStarts } = await turn(host, `${structuredCall.replace(STUB_STRUCTURED_TOOL, "oac_echo")}[[quiet]]`);
+    expect(toolStarts).toEqual(["mcp__openclaw__oac_echo"]);
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toBe(structuredFollowUp(false, false));
     expect(prompts[1]).toMatch(/Call it now.*Then also write that answer/s);
@@ -114,12 +118,14 @@ describe("structured_output follow-up (#154)", () => {
 
   it("sends at most one follow-up: a model that ignores it gets the host's own failure", async () => {
     const host = await startHost();
-    const { results, prompts, structuredCalls } = await turn(host, "say:ok");
+    const { results, deltas, prompts, structuredCalls } = await turn(host, "say:ok");
     expect(prompts).toHaveLength(2);
     expect(structuredCalls()).toHaveLength(0);
     expect(results).toHaveLength(1);
-    // The follow-up's reply (the fake's default answer) follows the prompt's in the one result.
-    expect(results[0]!.text).toMatch(/^okHi from fake cursor/);
+    // The follow-up's reply (the fake's default answer) follows the prompt's in the one result, a paragraph apart, and
+    // the text events say the same.
+    expect(results[0]!.text).toMatch(/^ok\n\nHi from fake cursor/);
+    expect(deltas).toBe(results[0]!.text);
   });
 
   it("sends no follow-up to a turn whose host tool list has no structured_output", async () => {

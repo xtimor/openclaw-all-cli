@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CONTINUITY_NOTE, structuredFollowUp, structuredOutputNote } from "../src/core/turn-prompt.ts";
+import { CONTINUITY_NOTE, showsStructuredOutputCall, structuredFollowUp, structuredOutputNote } from "../src/core/turn-prompt.ts";
 import { turnWithHostTools } from "./fixtures/host-tools-turn.ts";
 
 // Issue #75 (ticket 24): a run with an outputSchema succeeds only if the model calls the host's
@@ -85,6 +85,14 @@ describe("structured_output hint", () => {
     expect(structuredOutputNote()).not.toMatch(/cursor|acme|claude|gemini/i);
     for (const [called, replied] of [[false, false], [false, true], [true, false]] as const) {
       expect(structuredFollowUp(called, replied)).not.toMatch(/cursor|acme|claude|gemini/i);
+    }
+  });
+
+  it("knows a structured_output call by its tool event's name: the MCP name under the plugin's server, or the bare name (#154)", () => {
+    expect(showsStructuredOutputCall("mcp__openclaw__structured_output")).toBe(true);
+    expect(showsStructuredOutputCall("structured_output")).toBe(true);
+    for (const name of ["mcp__other__structured_output", "mcp__openclaw__structured_output_v2", "mcp__openclaw__oac_echo", "exec", "openclaw: structured_output", ""]) {
+      expect(showsStructuredOutputCall(name)).toBe(false);
     }
   });
 

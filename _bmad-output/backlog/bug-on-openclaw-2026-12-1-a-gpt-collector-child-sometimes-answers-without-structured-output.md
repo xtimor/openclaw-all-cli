@@ -57,3 +57,4 @@ The model sometimes ignores the instruction to call `structured_output`. Unknown
 ## Notes
 
 - Regression finding: fixed at once, no triage (owner decision 2026-11-28).
+- Decision: the no-call case from CI ("structured_output was not called") did not recur in 10 local live runs (8 of the #75 row on gpt-5.5: 2 on HEAD, 6 with the fix; 2 of the bug 40 row). It has no prompt or reply evidence beyond the CI record. The follow-up that guards it is covered only by fake cursor-agent tests, and the next release dry run is its live check. The cause found and fixed with evidence is the other failure: the model called the tool and then ended with an empty message (plan, Implementation Notes).

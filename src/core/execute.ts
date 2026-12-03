@@ -22,6 +22,7 @@ import {
   modeOf,
   offersHostWrites,
   shellNote,
+  showsStructuredOutputCall,
   splitHostShell,
   structuredFollowUp,
   structuredOutputNote,
@@ -36,6 +37,9 @@ export { CONTINUITY_NOTE, CONTINUITY_NOTE_WITH_REPLAY, HOST_SHELL_ARG } from "./
 const DEFAULT_IDLE_MS = 15 * 60_000;
 /** AD-11: after an abort, the process gets this long to stop before it is closed. */
 const DEFAULT_ABORT_GRACE_MS = 5_000;
+
+/** What goes between the reply of a turn's prompt and the reply of its follow-up, when both have text (#154). */
+const REPLY_BREAK = "\n\n";
 
 /** How long before the CLI's MCP timeout the proxy stops a call. */
 const MCP_DEADLINE_MARGIN_MS = 5_000;
@@ -519,11 +523,15 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
     timings.markPromptSent();
     // Each tool call adds a model request to the turn's usage sum (issue #132), and so does a follow-up prompt.
     let toolCalls = 0;
-    // The turn has reply text, and the follow-up prompts it sent (at most one, #154).
+    // The turn has reply text, its tool events show a `structured_output` call, and the follow-up prompts it sent (at
+    // most one, #154).
     let replied = false;
+    let calledStructured = false;
     let followUps = 0;
-    // The reply of the prompt a follow-up came after (its result is not passed on).
+    // The reply of the prompt a follow-up came after (its result is not passed on), and whether a paragraph break is
+    // still owed before the follow-up's first text: both replies non-empty are two paragraphs, not one glued word.
     let earlierReply = "";
+    let breakOwed = false;
     let sending: string | undefined = promptText;
     let images = host?.images;
     while (sending !== undefined) {
@@ -538,7 +546,12 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
           continue;
         }
         if (!tools.admit(event)) continue;
+        if (event.kind === "toolStart" && showsStructuredOutputCall(event.name)) calledStructured = true;
         if (event.kind === "text" && event.text.trim()) replied = true;
+        if (event.kind === "text" && event.text && breakOwed) {
+          breakOwed = false;
+          yield toRecord({ kind: "text", text: REPLY_BREAK });
+        }
         if (event.kind === "result") {
           delivery.recordResult();
           if (event.text.trim()) replied = true;
@@ -546,18 +559,19 @@ export function createExecute(adapter: CliAdapter, options: ExecuteOptions): Cli
           // gets one follow-up prompt in the same turn (#154). The host sees one turn: this result is not passed on.
           const followUp =
             offersStructured && followUps === 0 && !ctx.abortSignal?.aborted
-              ? structuredFollowUp(active.proxy?.toolCalled(HOST_STRUCTURED_TOOL) === true, replied)
+              ? structuredFollowUp(calledStructured, replied)
               : undefined;
           if (followUp) {
             followUps += 1;
             sending = followUp;
-            earlierReply += event.text;
+            earlierReply = event.text;
+            breakOwed = earlierReply !== "";
             continue;
           }
         }
         // The closing result carries the whole turn's reply, as the text events the host already got: the prompt's
         // reply, then the follow-up's.
-        if (event.kind === "result" && earlierReply) event = { ...event, text: earlierReply + event.text };
+        if (event.kind === "result" && earlierReply) event = { ...event, text: event.text ? `${earlierReply}${REPLY_BREAK}${event.text}` : earlierReply };
         if (event.kind === "error") state.failed = true;
         if (event.kind === "result" || event.kind === "error") {
           closed = true;
