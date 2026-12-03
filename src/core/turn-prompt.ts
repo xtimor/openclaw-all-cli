@@ -41,12 +41,20 @@ export const HOST_PROCESS_TOOL = "process";
  * AD-2: names OpenClaw and its tools, never a CLI. The CLI's own shell is refused by its config
  * without the host being asked, so the model learns where commands run from this sentence (issue #76).
  * Without `process` a command cannot be polled, so the text says to keep commands short instead.
+ *
+ * A finished `exec` call's result is the command's output. A model took a short output (`out:<16 hex digits>`) for a
+ * process handle, polled `process` with it, and ran the command again, up to three times in one turn, then quoted an
+ * earlier run (issue #156): a command with side effects ran more than once. So the sentence says the result is the
+ * output, whatever it looks like, and not to run the command again to check it; `process` takes only the session
+ * `exec` names for a command still running.
  */
 export function shellNote(hasProcess: boolean): string {
   return (
     "[OpenClaw] The native shell is disabled in this chat. Run commands with the OpenClaw `exec` tool. " +
+    "A finished `exec` call returns the command's own output, even when that output is short or looks like an ID: " +
+    "report it as it is, and do not run the command again to check it. " +
     (hasProcess
-      ? "Run long commands in the background and poll them with the OpenClaw `process` tool."
+      ? "Run long commands in the background and poll them with the OpenClaw `process` tool, using only the session that `exec` names for a command still running."
       : "Keep commands short: a command that runs too long is stopped.")
   );
 }

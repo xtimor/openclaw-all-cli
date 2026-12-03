@@ -179,6 +179,20 @@ describe("startMcpProxy", () => {
     expect((await call(p)).status).toBe(200);
   });
 
+  // Issue #156: a command ran more than once in a turn. Each run was its own tools/call from the model: the proxy sends
+  // a call to the host once and never again, also when the host drops it.
+  it("forwards a tools/call to the host exactly once, also when the host drops the connection", async () => {
+    const target = await stub((req) => req.socket.destroy());
+    const p = await proxy();
+    p.setTarget({ url: target.url, headers: {} });
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "exec", arguments: { command: "true" } } });
+    const res = await call(p, { body });
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ jsonrpc: "2.0", id: 9, error: { message: expect.stringContaining("unreachable") } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(target.requests.map((seen) => seen.body)).toEqual([body]);
+  });
+
   it("relays a streamed response as it arrives", async () => {
     const target = await stub((_req, res) => {
       res.writeHead(200, { "Content-Type": "text/event-stream" });

@@ -744,6 +744,24 @@ tests = [
   { file = "test/live/exec-tool.live.test.ts", name = "runs a command through OpenClaw exec in the workspace, while Cursor's home still denies Shell", tier = "live", reproduces = true },
 ]
 
+# Release dry run 47011846605 (round 9, OpenClaw 2026.12.1): exec-tool's #76 row passed only on a retry; the first reply
+# quoted `out:d90a...` while the marker the script writes held `3669...`, so the script ran more than once in the turn.
+# Instrumented runs (backlog 73) matched every run of the script to one `tools/call` of the model's: the model (Auto)
+# took the short output for a process handle, polled `process` with it, and ran the script again (3 runs in one turn),
+# then picked one run's output to quote. One call never ran twice. The plugin's exec sentence now says a finished call
+# returns the command's own output, whatever it looks like, and not to run the command again to check it.
+[[bug]]
+issue = 156
+title = "On OpenClaw 2026.12.1 the #76 unnamed-command reply carries the output of another run of the script"
+family = "exec-reply-fidelity"
+tier = "live"
+fixed = true
+tests = [
+  { file = "test/live/exec-tool.live.test.ts", name = "#76: a command asked for without naming a tool runs through OpenClaw exec in agent mode", tier = "live", reproduces = true },
+  { file = "test/shell-hint.test.ts", name = "says a finished exec result is the command's output and not to run the command again to check it", tier = "unit", reproduces = false },
+  { file = "src/core/mcp-proxy.test.ts", name = "forwards a tools/call to the host exactly once, also when the host drops the connection", tier = "unit", reproduces = false },
+]
+
 # Release dry run round 6 (run 46855260646, OpenClaw 2026.12.1, the new latest): four Control UI scenarios waited 30 s for
 # the Models page's "Connect provider" / "Add account" button and failed. 2026.12.1 dropped that page-level button and lists
 # the providers on the page ("Add a provider", one "Connect: <provider label>" button each, the rest behind "Show all");
