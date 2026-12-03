@@ -35,7 +35,7 @@ describe("the native shell hint", () => {
 
   // Issue #156: a model took a short `exec` output for a process handle, polled `process` with it, and ran the command
   // again, then quoted an earlier run.
-  it.each([["exec", "process"], ["exec"]])("says a finished exec result is the command's output and not to run the command again to check it (tools %s)", async (...names) => {
+  it.each([[["exec", "process"]], [["exec"]]])("says a finished exec result is the command's output and not to run the command again to check it (tools %j)", async (names: string[]) => {
     const { prompts } = await turnWithHostTools(names);
     expect(prompts[0]).toMatch(/finished `exec` call returns the command's own output, even when that output is short or looks like an ID/);
     expect(prompts[0]).toMatch(/do not run the command again to check it/);

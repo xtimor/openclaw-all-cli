@@ -3,15 +3,15 @@ title: "On OpenClaw 2026.12.1 the #76 unnamed-command reply carries the output o
 type: 'bugfix'
 ticket: '73'
 created: '2026-12-03'
-status: in-progress
+status: done
 baseline_revision: '82f5c7312e3ca5e38ec0a869bd4d79d9cee0f974'
 route: 'oneshot'
 route_source: 'coordinator'
 risk: 'medium'
 review: 'quick'
 review_source: 'coordinator'
-lenses_ran: []
-review_loop_iteration: 0
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context: [bug-on-openclaw-2026-12-1-the-unnamed-command-reply-carries-another-run-s-output.md]
 warnings: []
@@ -53,7 +53,9 @@ In run 4 the model took the script's output (`out:` and 16 hex digits) for a pro
 
 Decision: fix it in the plugin's sentence, not in the row's prompt. A command with side effects that runs two or three times is a user-facing harm in any chat, not a test artefact; a row prompt saying "once" would hide it in the test only and leave the scenario less like a user's ask.
 
-Tests: `test/shell-hint.test.ts` (the sentence with and without `process`), `src/core/mcp-proxy.test.ts` (a `tools/call` reaches the host exactly once, also when the host drops the connection). Docs: `docs/providers/cursor.md`, the P8 note in `src/adapters/cursor/manifest.ts`, the parity matrix.
+Tests: `test/shell-hint.test.ts` (the sentence with and without `process`), `src/core/mcp-proxy.test.ts` (a `tools/call` reaches the host exactly once, also when the host drops the connection). The three new shell-hint tests are red on 82f5c73's `turn-prompt.ts` (checked out temporarily, then restored) and green after the fix. Ledger: family `native-tools-note` (#76's, since the fix is in #76's shell sentence); every #156 test is `reproduces = false` (the ledger refuses `true` for a unit test of a live-tier bug, and the live row was never red here), with a `no_test_reason` that names the run 4 evidence.
+
+Decision: built, not blocked, although the #76 row was never red here. `docs/agents/implement.md` (Regression issues, item 3) blocks a flaky issue that is not red in up to three runs, but the defect behind the CI failure, the model running the command again in one turn, did reproduce on 82f5c73: in instrumented run 4 the script ran 3 times from 3 model `exec` calls (evidence: `/tmp/claude-0/-home-user/dba011f6-c1a7-56f4-a138-c2dc24c37630/scratchpad/b73-evidence/run4.txt`, and the table above). Only the quote the assertion checks happened to match the last run there. Running a command with side effects more than once harms users, so the observed cause is fixed, as for #136 and #152 (a cause shown by evidence, not a red row), and as the owner accepted regression fixes being built at once (2026-11-28). Docs: `docs/providers/cursor.md`, the P8 note in `src/adapters/cursor/manifest.ts`, the parity matrix.
 
 ## Verification
 
@@ -69,4 +71,13 @@ All on this host, OpenClaw 2026.12.1 (installed in `/dev/shm`, symlinked into `.
 
 ## Review Triage Log
 
+Quick review (coordinator), iteration 1; all four findings accepted and patched:
+
+1. Accepted, patched: the `it.each` titles in `test/shell-hint.test.ts` collided (`%s` took only the first spread argument, so both read "(tools exec)"); each case now passes one array and the title uses `%j` (`["exec","process"]`, `["exec"]`). Assertions unchanged.
+2. Accepted, patched: a `Decision:` line for building without a red row (Implementation Notes, and the ticket's Notes).
+3. Accepted, patched: the live #76 row is `reproduces = false` with a `no_test_reason`; the shell-hint tests were confirmed red on 82f5c73's `turn-prompt.ts`, but the ledger refuses `reproduces = true` for a unit test of a live-tier bug, so they stay `false` and the entry's comment records the red/green check; the `mcp-proxy` once-only test stays `false`.
+4. Accepted, patched: family `native-tools-note` instead of `exec-reply-fidelity`.
+
 ## Auto Run Result
+
+Done. Cause: the model (Auto) took the script's short output for a process handle, polled `process`, and ran the script again (3 runs in one turn on 82f5c73), then quoted one run; one call never ran twice. Fix: the plugin's exec sentence says a finished `exec` call returns the command's own output and not to run the command again to check it. Live #76 row 5 of 5 with `--retry=0` after the fix (no live run after the review patches, which touch only test titles, the ledger and records); `npm test`, typecheck, the 2026.12.1 Gateway tier and `scripts/ci-check.sh` green.
