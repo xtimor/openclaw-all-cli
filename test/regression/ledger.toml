@@ -828,6 +828,20 @@ tests = [
 ]
 no_test_reason = "a race: unforced, HEAD passed both local runs; it was forced only by temporary instrumentation that held the Connect click until the Gateway's catalog-ready event (red on HEAD with the CI error, green with the fix)"
 
+# Release dry run 46680316375 (OpenClaw 2026.11.13): compaction with a separate API model failed in the host for a
+# cursor-cli session (`sessions compact` carried the session's CLI runtime into the compaction run: "Agent harness runtime
+# cursor-cli is unavailable"). Reported upstream as openclaw/openclaw#210168, fixed there (commit 3fe4046) and shipped in
+# OpenClaw 2026.12.6, where release dry run 48361730411 passed the live check (e). No plugin change.
+[[bug]]
+issue = 122
+title = "Compaction with a separate API model fails on a cursor-cli session (OpenClaw 2026.11.x-2026.12.5 host bug)"
+family = "compaction-runtime"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/images-compaction.live.test.ts", name = "compacts with an API model, opens a fresh Cursor chat, and keeps the fact (e)", tier = "live", reproduces = true },
+]
+
 # Release dry run 48361730411 (OpenClaw 2026.12.6): the #35/#45 UI scenario waited 30 s for the model setup page's
 # "Provider and access method" picker. From 2026.12 the setup route redirects to the Models page, and 2026.12.6 draws no
 # first-run picker there once a model is configured; the page still asks the catalog-icon proxy for the API key choice's
