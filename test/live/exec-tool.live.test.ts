@@ -16,11 +16,20 @@ import {
   keepAgentEntries,
   openclaw,
   openclawAsync,
+  openclawVersion,
   startGateway,
+  versionAtLeast,
   waitFor,
   type ApprovalClient,
   type TestGateway,
 } from "./harness.ts";
+
+/**
+ * From OpenClaw 2026.12.6 an exec `timeoutSeconds` below the configured default no longer kills the command while the
+ * turn offers `process` and the call does not set `awaitResults`: `resolveExecLifetime` (exec-tool-timeout-*.mjs) turns it
+ * into the time to return a running handle, and the command is killed only at the default (issue #162).
+ */
+const EXEC_TIMEOUT_RETURNS_HANDLE_FROM = "2026.12.6";
 
 const PORT = 18_931;
 const PORT_KEYLESS = 18_932;
@@ -124,6 +133,20 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
   function setConfig(key: string, value: string, json = false) {
     const result = openclaw(["config", "set", key, value, ...(json ? ["--strict-json"] : [])]);
     expect(result.status, result.stderr).toBe(0);
+  }
+
+  /**
+   * `setConfig` for a row that may run first after the Gateway started: OpenClaw 2026.12.x can refuse that patch as "not
+   * applied to the active Gateway (unclaimed)" while the Gateway finishes its start (MEMORY.md, 2026-12-02); it is sent
+   * again, up to 5 times, 2 s apart. Any other failure fails at once.
+   */
+  async function setConfigOnceClaimed(key: string, value: string, json = false) {
+    for (let attempt = 0; ; attempt += 1) {
+      const result = openclaw(["config", "set", key, value, ...(json ? ["--strict-json"] : [])]);
+      if (result.status === 0) return;
+      if (attempt >= 4 || !/not applied to the active Gateway \(unclaimed\)/.test(result.stderr)) expect(result.status, result.stderr).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
   }
 
   function readConfig(key: string): string | undefined {
@@ -402,20 +425,29 @@ describeLive("OpenClaw exec is the model's shell (P8, P10)", () => {
   it(
     "kills a command that exceeds the exec timeout and reports the timeout to the model",
     async () => {
-      await retrying("timeout", async () => {
-        const secret = token();
-        const started = path(`timeout-${secret}.started`);
-        const finished = path(`timeout-${secret}.finished`);
-        const file = script("timeout", `touch ${started}\nsleep 20\ntouch ${finished}`);
-        const turn = await ask(sessionId("timeout"), runIt(file, "Set the exec tool's timeout parameter to 3 seconds.\n"));
-        expect(turn.status, turn.raw).toBe(0);
-        if (!existsSync(started)) return "the command never started";
-        // The script would finish 20 s after it started: wait past that and see it never did.
-        await new Promise((resolve) => setTimeout(resolve, 22_000));
-        expect(existsSync(finished)).toBe(false);
-        expect(turn.reply.toLowerCase()).toMatch(/time(d)?[ -]?out|timeout|3 seconds|terminated/);
-        return undefined;
-      });
+      // Issue #162: on OpenClaw 2026.12.6 and later the row hides `process`, so the host's exec timeout is a kill timeout
+      // again (`EXEC_TIMEOUT_RETURNS_HANDLE_FROM`); with `process` offered the first call returned a running handle and
+      // the model sometimes ended the turn waiting for the command, which then ran to its end.
+      const returnsHandle = versionAtLeast(openclawVersion(), EXEC_TIMEOUT_RETURNS_HANDLE_FROM);
+      if (returnsHandle) await setConfigOnceClaimed("tools.deny", '["process"]', true);
+      try {
+        await retrying("timeout", async () => {
+          const secret = token();
+          const started = path(`timeout-${secret}.started`);
+          const finished = path(`timeout-${secret}.finished`);
+          const file = script("timeout", `touch ${started}\nsleep 20\ntouch ${finished}`);
+          const turn = await ask(sessionId("timeout"), runIt(file, "Set the exec tool's timeout parameter to 3 seconds.\n"));
+          expect(turn.status, turn.raw).toBe(0);
+          if (!existsSync(started)) return "the command never started";
+          // The script would finish 20 s after it started: wait past that and see it never did.
+          await new Promise((resolve) => setTimeout(resolve, 22_000));
+          expect(existsSync(finished)).toBe(false);
+          expect(turn.reply.toLowerCase()).toMatch(/time(d)?[ -]?out|timeout|3 seconds|terminated/);
+          return undefined;
+        });
+      } finally {
+        if (returnsHandle) openclaw(["config", "unset", "tools.deny"]);
+      }
     },
     LIVE_TIMEOUT_MS * 3,
   );
