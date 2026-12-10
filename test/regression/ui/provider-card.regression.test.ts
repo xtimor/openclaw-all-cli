@@ -33,6 +33,7 @@ import {
   openConnectDialog,
   pollUntil,
   listsKey,
+  listsProvidersOnPage,
   readProviderCard,
   readProviderCardUntil,
   removeKeyButton,
@@ -176,7 +177,27 @@ describeRegression("Control UI: the cursor-cli provider's icon, name, and card",
         // each choice's `icon`; the request is recorded and aborted, never loaded (it would reach raw.githubusercontent.com).
         await ui.page.goto(ui.url("/settings/model-setup?firstRun=1"), { waitUntil: "load" });
         const picker = ui.page.getByRole("button", { name: /^Provider and access method/ }).first();
-        await picker.waitFor({ timeout: 30_000 });
+        const pickerDrawn = await picker.waitFor({ timeout: 30_000 }).then(
+          () => true,
+          () => false,
+        );
+        if (!pickerDrawn && listsProvidersOnPage()) {
+          // Issue #159: from 2026.12 the setup route redirects to the Models page (`"model-setup": "model-providers"` in
+          // control-ui-boot-shared-*.js), and 2026.12.6 no longer draws the first-run "Provider and access method" picker
+          // there once a model is configured (this file's Gateway runs cursor-cli/auto). The page itself asks the
+          // catalog-icon proxy for the API key choice's manifest icon (2026.12.6: on load, with the cursor-cli provider
+          // card), so that request is what #45 needs here; the picker check below still runs wherever the host draws it.
+          const landed = ui.page.url();
+          await pollUntil(async () => ui.catalogIcons.includes(MANIFEST_ICON), Boolean, 15_000);
+          const modelsEvidence = await ui.evidence(
+            undefined,
+            `no "Provider and access method" picker within 30 s; landed on ${landed}; catalog icons the page asked for: ${JSON.stringify(ui.catalogIcons)}`,
+          );
+          expect(new URL(landed).pathname, `the setup page went neither to its picker nor to the Models page\n${modelsEvidence}`).toMatch(/\/model-providers$/);
+          expect(await ui.page.getByText(GROUP_LABEL, { exact: true }).count(), `the Models page does not list ${GROUP_LABEL}\n${modelsEvidence}`).toBeGreaterThan(0);
+          expect(ui.catalogIcons, `the Models page never asked for the API key choice's manifest icon ${MANIFEST_ICON}\n${modelsEvidence}`).toContain(MANIFEST_ICON);
+          return;
+        }
         await picker.click();
         const choice = ui.page.getByRole("menuitemradio", { name: new RegExp(`^${GROUP_LABEL.replace(/[/]/g, "\\/")}, ${METHOD_LABEL.replace(/[()]/g, "\\$&")}`) }).first();
         await choice.waitFor({ timeout: 30_000 }).catch(() => {});

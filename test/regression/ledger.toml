@@ -827,3 +827,73 @@ tests = [
   { file = "test/regression/ui/provider-card.regression.test.ts", name = "#98: a key cursor-agent refuses is reported invalid in Connect provider and not saved, and the card does not show the provider as signed in", tier = "ui", reproduces = false },
 ]
 no_test_reason = "a race: unforced, HEAD passed both local runs; it was forced only by temporary instrumentation that held the Connect click until the Gateway's catalog-ready event (red on HEAD with the CI error, green with the fix)"
+
+# Release dry run 46680316375 (OpenClaw 2026.11.13): compaction with a separate API model failed in the host for a
+# cursor-cli session (`sessions compact` carried the session's CLI runtime into the compaction run: "Agent harness runtime
+# cursor-cli is unavailable"). Reported upstream as openclaw/openclaw#210168, fixed there (commit 3fe4046) and shipped in
+# OpenClaw 2026.12.6, where release dry run 48361730411 passed the live check (e). No plugin change.
+[[bug]]
+issue = 122
+title = "Compaction with a separate API model fails on a cursor-cli session (OpenClaw 2026.11.x-2026.12.5 host bug)"
+family = "compaction-runtime"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/images-compaction.live.test.ts", name = "compacts with an API model, opens a fresh Cursor chat, and keeps the fact (e)", tier = "live", reproduces = true },
+]
+
+# Release dry run 48361730411 (OpenClaw 2026.12.6): the #35/#45 UI scenario waited 30 s for the model setup page's
+# "Provider and access method" picker. From 2026.12 the setup route redirects to the Models page, and 2026.12.6 draws no
+# first-run picker there once a model is configured; the page still asks the catalog-icon proxy for the API key choice's
+# manifest icon. No plugin defect: where the picker is not drawn (2026.12+ only) the test checks the Models page and the
+# icon request instead (backlog 74).
+[[bug]]
+issue = 159
+title = "On OpenClaw 2026.12.6 the #35/#45 UI scenario finds no provider picker on the model setup page"
+family = "provider-icon"
+tier = "ui"
+fixed = false
+tests = [
+  { file = "test/regression/ui/provider-card.regression.test.ts", name = "#35/#45: the Plugins page draws the packaged icon, and the model setup page asks for the manifest icon of the API key choice", tier = "ui", reproduces = true },
+]
+
+# Release dry run 48361730411 (OpenClaw 2026.12.6): the P16 usage live test's own ledger read got HTTP 500 from Cursor on
+# its first try, and its retries ran in the same OpenClaw session, so they resumed the first try's Cursor chat and found
+# no fresh ACP session; the second test then had no chat (#161). Not a plugin defect (the plugin's reader treats a 5xx as
+# transient): the test's reader retries 5xx and network errors, and each try starts its own session (backlog 75).
+[[bug]]
+issue = 160
+title = "The P16 usage live test fails on a Cursor ledger 500, and its retries reuse the failed try's chat"
+family = "live-usage-ledger"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/usage.live.test.ts", name = "puts the ledger's numbers for the turn on the assistant entry", tier = "live", reproduces = false },
+]
+no_test_reason = "Cursor's ledger 500 cannot be forced from here; the cause is read from the CI log (try 1: 500 at the test's ledger read; tries 2 and 3: no fresh ACP session in the reused OpenClaw session)"
+
+[[bug]]
+issue = 161
+title = "The second P16 usage live test fails when the first one failed: no chat to continue"
+family = "live-usage-ledger"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/usage.live.test.ts", name = "gives a second turn of the same OpenClaw session only its own numbers", tier = "live", reproduces = false },
+]
+no_test_reason = "a follow-on of #160 (the first test's chat id stayed empty); it follows that issue's cause"
+
+# Release dry run 48361730411 (OpenClaw 2026.12.6): the exec timeout live row passed only on a retry. 2026.12.6 added
+# `resolveExecLifetime`: with `process` offered and no `awaitResults`, a `timeoutSeconds` below the default only sets when
+# the call returns a running handle, and the command is killed at the default. The model then sometimes ended the turn
+# waiting (2 of 7 first tries here). No plugin defect: from 2026.12.6 the row hides `process`, so the timeout kills again
+# (backlog 76).
+[[bug]]
+issue = 162
+title = "On OpenClaw 2026.12.6 the exec timeout live row passes only on a retry: the timeout returns a running handle"
+family = "exec-timeout"
+tier = "live"
+fixed = false
+tests = [
+  { file = "test/live/exec-tool.live.test.ts", name = "kills a command that exceeds the exec timeout and reports the timeout to the model", tier = "live", reproduces = true },
+]

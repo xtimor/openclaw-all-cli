@@ -33,15 +33,37 @@ const sum = (events: LedgerEvent[]): Counts =>
 
 const BASE = "https://api2.cursor.sh";
 
+/**
+ * One POST to the ledger, again after a server error (5xx) or a network error: up to 5 tries over about 15 s. Cursor's
+ * ledger answers a 500 now and then (issue #160: release dry run 48361730411), which the plugin's own reader treats as
+ * transient (`LedgerError` "transient" in src/adapters/cursor/usage.ts); any other status is returned as is.
+ */
+async function postLedger(url: string, init: RequestInit): Promise<Response> {
+  let last: Response | undefined;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
+    try {
+      last = await fetch(url, init);
+    } catch {
+      last = undefined;
+      continue;
+    }
+    if (last.status < 500) return last;
+    await last.body?.cancel().catch(() => {});
+  }
+  if (last) return last;
+  throw new Error(`${new URL(url).pathname}: network error in 5 tries`);
+}
+
 async function ledgerEvents(): Promise<LedgerEvent[]> {
-  const exchange = await fetch(`${BASE}/auth/exchange_user_api_key`, {
+  const exchange = await postLedger(`${BASE}/auth/exchange_user_api_key`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${KEY}` },
     body: "{}",
   });
   expect(exchange.status).toBe(200);
   const { accessToken } = (await exchange.json()) as { accessToken: string };
-  const response = await fetch(`${BASE}/aiserver.v1.DashboardService/GetFilteredUsageEvents`, {
+  const response = await postLedger(`${BASE}/aiserver.v1.DashboardService/GetFilteredUsageEvents`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ page: 1, pageSize: 100 }),
@@ -96,12 +118,17 @@ const equalsEvents = (entry: Entry, events: LedgerEvent[]) => {
 };
 
 describeLive("per-turn usage on the transcript (P16)", () => {
-  const openclawSession = `live-usage-${Date.now()}`;
+  // Each try of the first test starts its own OpenClaw session (issue #161): a retry in the session of a failed try
+  // resumed that try's Cursor chat, so it found no fresh ACP session and failed whatever the plugin did, and the second
+  // test then had no chat to continue.
+  let openclawSession = "";
   let acpSession = "";
   let firstEntry: Entry;
   let firstLatest = 0;
 
   it.skipIf(!KEY)("puts the ledger's numbers for the turn on the assistant entry", async () => {
+    openclawSession = `live-usage-${Date.now()}`;
+    acpSession = "";
     const before = acpSessions();
     agentTurn(openclawSession, "Reply with one short sentence about the moon.");
     const fresh = [...acpSessions()].filter((id) => !before.has(id));
@@ -122,8 +149,10 @@ describeLive("per-turn usage on the transcript (P16)", () => {
 
   it.skipIf(!KEY)("gives a second turn of the same OpenClaw session only its own numbers", async () => {
     expect(acpSession).not.toBe("");
+    // A retry of this test counts only its own turn: the ledger's events of the chat so far (an earlier try's) are before it.
+    const after = Math.max(firstLatest, ...(await ledgerEvents()).filter((event) => event.conversationId === acpSession).map((event) => Number(event.timestamp)));
     agentTurn(openclawSession, "Now one short sentence about the sun.");
-    const events = await eventsFor(acpSession, firstLatest);
+    const events = await eventsFor(acpSession, after);
     expect(events.length).toBeGreaterThan(0);
     const second = lastAssistantEntry(openclawSession);
     equalsEvents(second, events);
